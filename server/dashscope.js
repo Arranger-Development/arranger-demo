@@ -52,6 +52,11 @@ export function createDashScopeProvider({ key = '', baseUrl = '', model = 'qwen3
     let status = null;
     let usage = {};
     let returnedModel = null;
+    // DashScope only applies strict JSON Schema constraints to text input.
+    const multimodal = Array.isArray(content);
+    const systemPrompt = multimodal ? `${prompt}\n输出的 JSON 必须遵守以下字段和类型：${JSON.stringify(schema)}` : prompt;
+    const responseFormat = multimodal ? { type: 'json_object' }
+      : { type: 'json_schema', json_schema: { name: `ringo_${phase}`, strict: true, schema } };
     try {
       const response = await fetchImpl(endpoint, {
         method: 'POST',
@@ -61,8 +66,8 @@ export function createDashScopeProvider({ key = '', baseUrl = '', model = 'qwen3
           model,
           enable_thinking: false,
           max_tokens: phase === 'understanding' ? 1500 : 12000,
-          messages: [{ role: 'system', content: prompt }, { role: 'user', content }],
-          response_format: { type: 'json_schema', json_schema: { name: `ringo_${phase}`, strict: true, schema } },
+          messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content }],
+          response_format: responseFormat,
         }),
         signal,
       });

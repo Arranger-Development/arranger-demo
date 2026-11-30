@@ -9,7 +9,7 @@ import { Readable, Writable } from 'node:stream';
 import { createRingoServer } from '../server/index.js';
 import { createDashScopeProvider } from '../server/dashscope.js';
 import { loadDecisionWeights } from '../server/weights.js';
-import { FEATURE_VERSION, FIXED_WEIGHTS } from '../shared/arrangement/music.js';
+import { FEATURE_VERSION, FIXED_WEIGHTS, INTENT_SCHEMA } from '../shared/arrangement/music.js';
 
 const API = '/arranger-demo/api';
 const ACCESS = 'example-invite-password';
@@ -321,7 +321,7 @@ test('returns sanitized timeout and persists only known, anonymous PMF fields', 
   assert.equal(events[2].trackId, 'melody');
 });
 
-test('real model adapter builds two structured requests and keeps image and key on correct boundaries', async () => {
+test('real model adapter uses native structured output modes and keeps image and key on correct boundaries', async () => {
   const calls = [];
   const provider = createDashScopeProvider({
     key: 'provider-fixture-key', baseUrl: 'https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
@@ -331,12 +331,17 @@ test('real model adapter builds two structured requests and keeps image and key 
   } });
   await provider.understand({ text: '96 BPM', image: { bytes: png, mimeType: 'image/png' } });
   await provider.generate({ intent: { bpm: 96 }, shortlist: {}, count: 3 });
-  const [understand, generate] = calls;
+  await provider.understand({ text: '84 BPM' });
+  const [understand, generate, textOnly] = calls;
   assert.equal(understand.endpoint, 'https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions');
   assert.equal(understand.headers.authorization, 'Bearer provider-fixture-key');
   assert.match(understand.body.messages[1].content[0].image_url.url, /^data:image\/png;base64,/);
+  assert.deepEqual(understand.body.response_format, { type: 'json_object' });
+  assert.ok(understand.body.messages[0].content.includes(JSON.stringify(INTENT_SCHEMA)));
   assert.equal(generate.body.messages[1].content.includes('data:image'), false);
   assert.equal(generate.body.response_format.type, 'json_schema');
+  assert.equal(textOnly.body.response_format.type, 'json_schema');
+  assert.deepEqual(textOnly.body.response_format.json_schema.schema, INTENT_SCHEMA);
 });
 
 test('loads only coefficients matching the active feature version', async t => {
