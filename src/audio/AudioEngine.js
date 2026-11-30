@@ -1,6 +1,7 @@
 import { createPerformanceEffects } from './performanceEffects.js';
 import SampleBufferCache from './SampleBufferCache.js';
-import { getSoundFontTimbre } from './soundfont/events.js';
+import { getSoundFontTimbre, midiKeyForNote } from './soundfont/events.js';
+import { drumKeysForTimbre, LEGACY_DRUM_KEYS, permitsDrumKey } from '../../shared/arrangement/catalog.js';
 import { createRealtimeSoundFont } from './soundfont/realtime.js';
 import { createMasterOutput } from './masterOutput.js';
 import { createTrackMixOutput, disposeTrackMixOutput } from './trackMixBalance.js';
@@ -34,6 +35,10 @@ const LAUNCHPAD_LIVE_INPUT_BIAS_SECONDS = 0.012;
 const DRUM_FADE_IN_SECONDS = 0.0005;
 const DRUM_FADE_OUT_SECONDS = 0.004;
 const DRUM_VOLUME_RAMP_SECONDS = 0.002;
+const JAM_TIMBRE_PREVIEW_TRACK = 'jam-timbre-preview';
+const JAM_TIMBRE_PREVIEW_GAIN_DB = -4;
+const JAM_TIMBRE_PREVIEW_INTERVAL = 0.17;
+const JAM_TIMBRE_PREVIEW_PITCH = Object.freeze({ bass: 36, chord: 60, melody: 72 });
 
 function createRootOctaveSampleFiles({ directory, prefix, roots, octaves, sampleVersion = 'v0.22' }) {
   return Object.freeze(Object.fromEntries(
@@ -126,6 +131,27 @@ function createChordSampleUrls(baseUrl = '/') {
       createSampleUrl(normalizedBaseUrl, file),
     ]),
   );
+}
+
+function closestKey(keys, target) {
+  return keys.reduce((closest, key) => (
+    closest == null || Math.abs(key - target) < Math.abs(closest - target) ? key : closest
+  ), null);
+}
+
+function jamSoundFontPreviewEvents(timbre, role, midiKey) {
+  if (role !== 'drums') {
+    const target = JAM_TIMBRE_PREVIEW_PITCH[role];
+    const available = timbre.keyRanges.map(([min, max]) => Math.min(max, Math.max(min, target)));
+    const note = closestKey(available, target);
+    return note == null ? [] : [{ note, duration: 0.42 }];
+  }
+  if (midiKey != null) {
+    return permitsDrumKey(timbre.id, midiKey) ? [{ midiKey, duration: 0.23 }] : [];
+  }
+  const common = Object.values(LEGACY_DRUM_KEYS);
+  const keys = common.every(key => permitsDrumKey(timbre.id, key)) ? common : drumKeysForTimbre(timbre.id).slice(0, 3);
+  return keys.map(key => ({ midiKey: key, duration: 0.23 }));
 }
 
 function getDefaultBaseUrl() {
@@ -259,6 +285,7 @@ export default class AudioEngine {
     this.melodyTrackRequestIds = new Map();
     this.melodyPreviewRequestId = 0;
     this.melodyPreviewSession = null;
+    this.jamTimbrePreview = null;
     this.melodyInputRequestId = 0;
     this.bassSampler = null;
     this.instanceAudioNodes = new Map();
@@ -749,7 +776,7 @@ export default class AudioEngine {
                 output.connect(this.getTrackMixOutput(trackId));
                 outputs.add(output);
               }
-              const volume = this.getTrackVolume(trackId);
+              const volume = trackId === JAM_TIMBRE_PREVIEW_TRACK ? JAM_TIMBRE_PREVIEW_GAIN_DB : this.getTrackVolume(trackId);
               output.gain.setValueAtTime(volume === -Infinity ? 0 : 10 ** (volume / 20), time);
             }
           },
@@ -781,6 +808,95 @@ export default class AudioEngine {
       ? { midiKey: options.instrument == null ? timbre.drumMidiRanges?.[0]?.[0] : undefined }
       : { note: trackId === 'bass' ? 'C2' : 'C4' };
     return this.triggerSoundFont({ ...selection, ...options, timbreId, trackId }, this.immediate(), options.bpm);
+  }
+
+  stopJamTimbrePreview() {
+    const preview = this.jamTimbrePreview;
+    this.jamTimbrePreview = null;
+    preview?.stop?.(this.immediate());
+  }
+
+  async previewJamTimbre(timbreId, role, { midiKey } = {}) {
+    this.stopJamTimbrePreview();
+    const preview = {};
+    this.jamTimbrePreview = preview;
+    try {
+      const status = await this.startAudio();
+      if (this.jamTimbrePreview !== preview) return false;
+      if (status === AUDIO_STATUSES.ERROR) throw new Error('无法启动音频。');
+
+      const timbre = getSoundFontTimbre(timbreId);
+      if (!timbre) return await this.previewJamWavTimbre(preview, timbreId, role, midiKey);
+      if (!timbre.roles.includes(role)) throw new Error('该音色无法用于这个轨道。');
+      const events = jamSoundFontPreviewEvents(timbre, role, midiKey);
+      if (!events.length) throw new Error('该音色没有可试听的音符。');
+
+      const ready = await this.prepareSoundFont(timbreId);
+      if (this.jamTimbrePreview !== preview) return false;
+      if (!ready) throw new Error('无法载入试听音色。');
+      preview.stop = time => this.soundFont?.stop(time, JAM_TIMBRE_PREVIEW_TRACK);
+      const startTime = this.immediate();
+      events.forEach((event, index) => {
+        const played = this.triggerSoundFont({ ...event, timbreId, trackId: JAM_TIMBRE_PREVIEW_TRACK },
+          startTime + index * JAM_TIMBRE_PREVIEW_INTERVAL);
+        if (!played) throw new Error('无法播放试听音色。');
+      });
+      return true;
+    } catch (error) {
+      if (this.jamTimbrePreview !== preview) return false;
+      this.stopJamTimbrePreview();
+      throw error;
+    }
+  }
+
+  async previewJamWavTimbre(preview, timbreId, role, midiKey) {
+    const bank = getPerformanceSampleBank(role, timbreId);
+    const fallbackUrls = {
+      drums: () => this.getSampleUrls(),
+      chord: () => this.getChordSampleUrls(),
+      bass: () => this.getBassSampleUrls(),
+      melody: () => this.getMelodySampleUrls(),
+    };
+    const base = this.baseUrl === '/' ? '' : trimTrailingSlash(this.baseUrl);
+    const urls = bank ? Object.fromEntries(Object.entries(bank.sampleFiles)
+      .map(([note, file]) => [note, createSampleUrl(base, file)])) : fallbackUrls[role]?.();
+    if (!urls) throw new Error('该音色缺少试听音源。');
+
+    let files;
+    if (role === 'drums') {
+      files = Object.entries(LEGACY_DRUM_KEYS)
+        .filter(([, key]) => midiKey == null || midiKey === key)
+        .map(([instrument]) => urls[instrument]);
+    } else {
+      const roots = Object.entries(urls).map(([note, file]) => ({ key: midiKeyForNote(note), file }));
+      const key = closestKey(roots.map(root => root.key), JAM_TIMBRE_PREVIEW_PITCH[role]);
+      files = [roots.find(root => root.key === key)?.file];
+    }
+    if (!files.length || files.some(file => !file)) throw new Error('该音色没有可试听的音符。');
+
+    const context = this.getToneContext()?.rawContext;
+    const output = this.getMasterOutput();
+    if (!context?.createBufferSource || !output || !this.tone?.ToneAudioBuffer?.load) {
+      throw new Error('此浏览器无法播放试听音色。');
+    }
+    let buffers;
+    try {
+      buffers = await Promise.all(files.map(file => this.sampleBufferCache.load(this.tone, file).promise));
+    } catch (error) {
+      throw new Error('试听音色加载失败，请重试。', { cause: error });
+    }
+    if (this.jamTimbrePreview !== preview) return false;
+
+    const sources = [];
+    preview.stop = time => sources.forEach(stop => stop(time));
+    const level = 10 ** ((JAM_TIMBRE_PREVIEW_GAIN_DB + (bank?.gainDb ?? 0)) / 20);
+    const startTime = this.immediate();
+    buffers.forEach((buffer, index) => {
+      const stop = playMelodySample(context, output, buffer, 1, level,
+        startTime + index * JAM_TIMBRE_PREVIEW_INTERVAL, role === 'drums' ? 0.23 : 0.42, 0.045, () => {});
+      sources.push(stop);
+    });
+    return true;
   }
 
   async prepareMelodyTimbre(timbreId, trackId, playbackMode) {

@@ -1,4 +1,4 @@
-import { drumInstrumentFromKey, drumKeyFromInstrument, drumKeysForTimbre, getTimbre } from '../../../shared/arrangement/catalog.js';
+import { drumKeyFromInstrument, getTimbre } from '../../../shared/arrangement/catalog.js';
 import TemplateDialog from './TemplateDialog.jsx';
 void TemplateDialog;
 import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -10,6 +10,8 @@ import RotaryKnob from './RotaryKnob.jsx';
 import DrumStepGrid from './DrumStepGrid.jsx';
 import JamLauncher from './JamLauncher.jsx';
 import JamChordEditor from './JamChordEditor.jsx';
+import JamSelectionPanel from './JamSelectionPanel.jsx';
+import { useJamSelection } from '../useJamSelection.js';
 import { createJamAudition } from '../jamAudition.js';
 import { canFollowJamMelody, editJamSequencerStep, HUM_SOURCE, humPlaybackBars, isJamArrangementMelody, isJamMelodyVariation } from '../jamHumExpression.js';
 import { createJamHeldEdits } from '../jamHeldEdits.js';
@@ -34,10 +36,14 @@ import './jamWorkspace.css';
 import './templateJam.css';
 import './jamStudio.css';
 import './jamPerformanceRows.css';
+import './jamSelection.css';
 
-void [Home, Undo2, Redo2, ArrowLeft, ChevronLeft, ChevronRight, RotaryKnob, JamProjectControls, JamPerformanceDeck, DrumStepGrid, JamLauncher, JamChordEditor];
+void [Home, Undo2, Redo2, ArrowLeft, ChevronLeft, ChevronRight, RotaryKnob, JamProjectControls, JamPerformanceDeck, DrumStepGrid, JamLauncher, JamChordEditor, JamSelectionPanel];
 const copy = value => structuredClone(value);
 const performanceNow = () => globalThis.performance.now();
+function useJamEditorBars(workspace, draft) {
+  return useMemo(() => draft ? jamPhrasePlaybackBars(workspace, draft) : undefined, [workspace, draft]);
+}
 const BACKING_TRACKS = ['chord', 'bass', 'drums'];
 const ART = Object.fromEntries(TRACKS.map(t => [t, `${import.meta.env.BASE_URL}assets/jam-instruments/${t}-v1.png`]));
 const timbreLabel = id => getTimbre(id)?.label ?? ({ 'soft-electronic-kit':'柔和电子鼓', 'warm-electric-piano':'温暖电钢琴', 'round-electric-bass':'圆润电贝司', 'airy-synth-lead':'空气感合成器' })[id] ?? id;
@@ -153,9 +159,10 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
   const instrumentTimbre = t => jamInstrumentTimbre(w, t);
   const drumTimbre = instrumentTimbre('drums');
   const hasSoundFontDrums = getTimbre(drumTimbre)?.backend === 'sf2';
-  const gsDrumRows = hasSoundFontDrums ? drumKeysForTimbre(drumTimbre).map(midiKey => ({
-    id: drumInstrumentFromKey(midiKey), midiKey, label: `鼓键 ${midiKey}`,
-  })) : undefined;
+  const { activeChooser, drumChooserOpen, gsDrumRows, narrowChooser,
+    openJamChooser, closeJamChooser, chooserProps } = useJamSelection({
+    active, audio, projectId: project.id, workspace: w, draft, workbench, projectStore, onTimbreApplied,
+  });
   function sourceDraft(t, sourceId, timbreId) {
     const timbre = timbreId ?? instrumentTimbre(t);
     if (t === 'drums') {
@@ -226,6 +233,7 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     }
   }
   function openEditor(t, template = null, options = {}, targetSlot = null) {
+    if (drumChooserOpen) closeJamChooser(false);
     clearTimeout(midiGesture.current); endGesture();
     const current=projectStore.current().workspace;
     let phrase=template && current.templates[t].find(p=>p.id===template.id);
@@ -252,6 +260,7 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     audition.open({...phrase,editingTemplateId:phrase.id},{mode:'mix',autoStart:options?.autoStart ?? !options?.editColumn,editColumn:options?.editColumn});
   }
   function finishEditor() {
+    if (drumChooserOpen) closeJamChooser(false);
     clearTimeout(midiGesture.current);endGesture();
     midiInput.reset(); midiEditorVersion.current += 1;
     audition.release();captureArt();setEditingTrack(null);setSolo(false);
@@ -264,6 +273,7 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     phraseHistory.forget(project.id,phrase.id);
     if (phrase.trackId === 'chord') refreshVoicedMelody(phrase.slotIndex);
     if (draft?.editingTemplateId===phrase.id) {
+      if (drumChooserOpen) closeJamChooser(false);
       midiInput.reset();midiEditorVersion.current++;captureArt();setEditingTrack(null);setSolo(false);setEditBar(0);
     }
     setDeleteTarget(null);
@@ -380,44 +390,20 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     if (running) { audition.stop(); effects.reset(); }
     else if (TRACKS.some(t => w.selection[t])) launch('step',null,false);
   }
-  const timbreRequest = useRef(null);
-  async function changeInstrumentTimbre(t, timbreId) {
-    const request = {};
-    timbreRequest.current = request;
-    const conflicts = projectStore.timbreConflictKeys?.(t, timbreId) ?? [];
-    if (conflicts.length) {
-      setMessage(`这个音色无法播放 MIDI 键 ${conflicts.join('、')}。请先调整乐句，或在空白项目试用。`);
-      return;
-    }
-    const projectId = project.id;
-    try {
-      if (getTimbre(timbreId)?.backend === 'sf2') {
-        await audio.startAudio();
-        setMessage('正在载入 SoundFont 音色');
-        await audio.prepareSoundFont(timbreId);
-      }
-    } catch (error) {
-      if (timbreRequest.current === request) setMessage(error.message);
-      return;
-    }
-    if (timbreRequest.current !== request || projectStore.current().id !== projectId) return;
-    heldEdits.cancel(t);
-    if (!projectStore.setTimbre(t, timbreId)) {
-      setMessage(projectStore.getSnapshot().error ?? '无法更换音色。');
-      return;
-    }
+  function onTimbreApplied(role) {
+    heldEdits.cancel(role);
     setMessage('');
-    if (humControl && t === 'melody' && playback.isActive()) {
-      const w = projectStore.current().workspace;
+    const current = projectStore.current().workspace;
+    if (humControl && role === 'melody' && playback.isActive()) {
       const ids = new Set([playback.getDesiredPhraseIds().melody, playback.getQueuedPhraseIds()?.melody,
         playback.getProgress()?.snapshot.phraseIds.melody]);
       for (const id of ids) {
-        const phrase = w.templates.melody.find(item => item.id === id);
-        if (phrase) playback.updatePhrase(jamCombinationSnapshot(w, phrase, true), t, id, { preserveEffects: true });
+        const phrase = current.templates.melody.find(item => item.id === id);
+        if (phrase) playback.updatePhrase(jamCombinationSnapshot(current, phrase, true), role, id, { preserveEffects: true });
       }
-      if (audition.getMode() === 'solo' && w.draft?.trackId === t) audition.update(w.draft, { preserveEffects: true });
-    } else if (draft && audition.getTrack()) audition.update(projectStore.current().workspace.draft);
-    else if (playback.isActive()) launch('step',null,false);
+      if (audition.getMode() === 'solo' && current.draft?.trackId === role) audition.update(current.draft, { preserveEffects: true });
+    } else if (current.draft && audition.getTrack()) audition.update(current.draft);
+    else if (playback.isActive()) launch('step', null, false);
   }
   function changeMix(track, value) {
     const targets = effects.getSnapshot().selectedTracks;
@@ -431,6 +417,7 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     midiInput.reset(); midiEditorVersion.current += 1;
     endGesture();
     if (!(id ? projectStore.switchTo(id) : projectStore.create())) return false;
+    closeJamChooser(false);
     audition.stop(); effects.reset(true); setEditingTrack(null); setSolo(false); setPage(0); pendingReveal.current = null; setMessage(''); return true;
   }
   useEffect(() => () => { playback.stop(); effects.resetHolds(); }, [effects, playback]);
@@ -450,7 +437,9 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
   useEffect(() => {
     if (!active) return;
     const handler = e => {
-      if (e.target.closest?.('input,select,textarea,[contenteditable],dialog,[role=dialog],[popover]:popover-open')) return;
+      if (e.defaultPrevented || e.target.closest?.('dialog,[role=dialog],[popover]:popover-open')) return;
+      if (activeChooser && e.key === 'Escape') { e.preventDefault(); closeJamChooser(); return; }
+      if (e.target.closest?.('input,select,textarea,[contenteditable],.jam-selection-panel') || activeChooser && narrowChooser) return;
       if (editingTrack && (e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); undo(e.shiftKey); return; }
       if (e.key === 'Escape') { e.preventDefault(); if (draft) audition.pause(); else audition.stop(); return; }
       if (draft && e.code === 'Space' && !e.repeat && e.target.closest?.('.pitch-step-cell,.drum-step')) { e.preventDefault(); togglePlayback(); return; }
@@ -506,7 +495,7 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
       if (controlsRef?.current === controls) controlsRef.current = null;
     };
   });
-  const editorBars = useMemo(() => draft ? jamPhrasePlaybackBars(w, draft) : undefined, [draft, w]);
+  const editorBars = useJamEditorBars(w, draft);
   const previewBar = Math.min(editBar,(draft?.bars.length ?? 1)-1);
   const editorParams = draft ? jamTrackParameters(draft.params, draft.trackId) : null;
   const usesGeneratedKnobs = draft?.sourcePresetId === HUM_SOURCE || isJamArrangementMelody(draft);
@@ -519,10 +508,12 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     return canFollowJamMelody(phrase, melodyId) || (!hasJamNotes(phrase) && !phrase?.humEditedSteps?.length
       && (!phrase?.humBackingMelodyId || phrase.humBackingMelodyId === melodyId));
   });
+  const HumControl = humControl;
+  void HumControl;
   const renderLauncher = () => <JamLauncher key={project.id} active={active} playback={playback} templates={w.templates} columnCount={columnCount} bank={effectivePage} onBankChange={setPage} navigationRef={launcherNav}
           editingTrack={editingTrack} editingTemplateId={draft?.editingTemplateId} auditioning={solo} selection={w.selection} status={status} mutedTracks={w.mutedTracks} volumes={w.volumes}
           timbres={Object.fromEntries(TRACKS.map(t => [t,instrumentTimbre(t)]))} timbreLabel={timbreLabel} humPreview={Boolean(humControl)} artSources={ART} artNodes={artNodes}
-          onOpenEditor={openEditor} onTimbreChange={changeInstrumentTimbre} onToggleMute={toggleMute} onTrigger={trigger} onLaunchColumn={launchColumn} onRemove={phrase => hasJamNotes(phrase)?setDeleteTarget(phrase):removePhrase(phrase)} onMove={moveSlots}/>;
+          onOpenEditor={openEditor} onOpenTimbre={openJamChooser} openTimbreRole={activeChooser?.mode === 'timbre' ? activeChooser.role : null} onToggleMute={toggleMute} onTrigger={trigger} onLaunchColumn={launchColumn} onRemove={phrase => { if (activeChooser) closeJamChooser(false); if (hasJamNotes(phrase)) setDeleteTarget(phrase); else removePhrase(phrase); }} onMove={moveSlots}/>;
   const renderMain = (humButton, humFeedback) => <>
     {renderLauncher()}
     {draft && <section className="studio-editor" key={editingTrack} data-track={editingTrack} aria-label={`${LABELS[editingTrack]}乐句编辑`}>
@@ -556,7 +547,9 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
           {editingTrack === 'melody' && humButton && <div className="jam-hum-editor-controls">{humButton}{humFeedback}</div>}
         </div>
       </div>
-      <div className="studio-grid-toolbar"><span>{editingTrack === 'drums' ? '鼓点音序器' : `${LABELS[editingTrack]}音序器`}<small className="studio-editor-position" aria-label="编辑播放位置">{editorPlaying && editorPosition ? ` · 播放 ${editorPosition.bar+1}/${draft.bars.length}` : editorPlaying || editorQueued ? ' · 准备播放' : hasJamNotes(draft) ? ' · 已暂停' : ' · 空白'}</small></span><div className="studio-bar-pager"><button type="button" aria-label="上一小节" disabled={previewBar === 0} onClick={() => setEditBar(previewBar-1)}><ChevronLeft size={13}/></button><span>{previewBar+1} / {draft.bars.length} 小节</span><button type="button" aria-label="下一小节" disabled={previewBar+1 === draft.bars.length} onClick={() => setEditBar(previewBar+1)}><ChevronRight size={13}/></button></div><div className="studio-undo"><button type="button" aria-label="撤销模板修改" disabled={!history.undo.length} onClick={() => undo()}><Undo2 size={14}/></button><button type="button" aria-label="重做模板修改" disabled={!history.redo.length} onClick={() => undo(true)}><Redo2 size={14}/></button></div></div>
+      <div className="studio-grid-toolbar" data-drum-voices={editingTrack === 'drums' && hasSoundFontDrums || undefined}><span>{editingTrack === 'drums' ? '鼓点音序器' : `${LABELS[editingTrack]}音序器`}<small className="studio-editor-position" aria-label="编辑播放位置">{editorPlaying && editorPosition ? ` · 播放 ${editorPosition.bar+1}/${draft.bars.length}` : editorPlaying || editorQueued ? ' · 准备播放' : hasJamNotes(draft) ? ' · 已暂停' : ' · 空白'}</small></span>{editingTrack === 'drums' && hasSoundFontDrums && <button type="button" className="studio-drum-voices-button"
+        aria-expanded={drumChooserOpen} aria-controls={drumChooserOpen ? 'jam-selection-panel' : undefined}
+        onClick={event => openJamChooser('drums', event.currentTarget, 'drum-voices')}>添加鼓件</button>}<div className="studio-bar-pager"><button type="button" aria-label="上一小节" disabled={previewBar === 0} onClick={() => setEditBar(previewBar-1)}><ChevronLeft size={13}/></button><span>{previewBar+1} / {draft.bars.length} 小节</span><button type="button" aria-label="下一小节" disabled={previewBar+1 === draft.bars.length} onClick={() => setEditBar(previewBar+1)}><ChevronRight size={13}/></button></div><div className="studio-undo"><button type="button" aria-label="撤销模板修改" disabled={!history.undo.length} onClick={() => undo()}><Undo2 size={14}/></button><button type="button" aria-label="重做模板修改" disabled={!history.redo.length} onClick={() => undo(true)}><Redo2 size={14}/></button></div></div>
       {editingTrack === 'drums' ? <div className="studio-drum-grid" data-soundfont={hasSoundFontDrums || undefined}><DrumStepGrid rows={gsDrumRows}
         pads={gsDrumRows?.map(row => ({ instrument: row.id, label: row.label }))}
         onPadInput={gsDrumRows ? instrument => void audio.auditionSoundFont(drumTimbre, 'drums', { midiKey: drumKeyFromInstrument(instrument) })
@@ -565,14 +558,14 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
         const step = stepNumber - 1, cell = editorBars[previewBar][step];
         const matching = instrument => row.midiKey === undefined ? instrument === row.id : drumKeyFromInstrument(instrument) === row.midiKey;
         const hits = cell?.drumHits?.filter(hit => matching(hit.instrument)) ?? [];
-        const existing = getDrumsCellInstruments(cell).find(matching);
-        const on = Boolean(existing);
+        const on = getDrumsCellInstruments(cell).some(matching);
         const label = row.label ?? { kick: '底鼓', snare: '军鼓', hihat: '踩镲' }[row.id];
         return <button type="button" key={`${row.id}:${step}`} className={`drum-step ${on ? 'active' : ''} ${stepNumber%4 === 0 ? 'beat-end' : ''}`}
           data-instrument={row.id} data-step={step} data-playing={editorPlaying && editorPosition?.bar === previewBar && editorPosition?.step === step} aria-label={`${label}第${step+1}格`} aria-pressed={on}
           onClick={() => replaceDraft(editJamSequencerStep(draft, previewBar, step, bar => {
             const next = [...bar];
-            next[step] = toggleDrumsCellInstrument(bar[step], existing ?? row.id);
+            const active = getDrumsCellInstruments(bar[step]).filter(matching);
+            next[step] = (active.length ? active : [row.id]).reduce(toggleDrumsCellInstrument, bar[step]);
             return next;
           }))}>
           {hits.length > 1 && <span className="studio-hit-count" aria-label={`${hits.length}次击打`}>{hits.length}</span>}
@@ -580,34 +573,34 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
       }}/></div> : <JamChordEditor key={draft.editingTemplateId ?? draft.targetSlot ?? 'draft'} draft={draft} editorBars={editorBars} timbreId={instrumentTimbre(editingTrack)} readOnly={isJamMelodyVariation(draft)} bar={previewBar} step={editorPlaying && editorPosition?.bar === previewBar ? editorPosition?.step : null} onChange={replaceDraft}/>}
     </section>}
   </>;
-  return <section className="performance-mode jam-workspace template-jam jam-studio" hidden={!active} aria-label="Jam 演奏" data-editing={Boolean(draft)} data-hum-preview={humControl ? true : undefined}>
+  return <section className="performance-mode jam-workspace template-jam jam-studio" hidden={!active} aria-label="Jam 演奏" data-editing={Boolean(draft)} data-chooser-open={Boolean(activeChooser)} data-hum-preview={humControl ? true : undefined}>
     <header className="performance-header">
       {createElement(ThemeSwitcher)}
-      {onHome && <button type="button" className="performance-home" aria-label="返回首页" onClick={() => { if (projectStore.save()) {audition.stop(); onHome();} }}><Home size={16}/></button>}
-      {onBack && <button type="button" className="performance-connect" onClick={() => { if (projectStore.save()) {audition.stop(); onBack();} }}>← 创作模式</button>}
+      {onHome && <button type="button" className="performance-home" aria-label="返回首页" onClick={() => { if (projectStore.save()) { closeJamChooser(false); audition.stop(); onHome(); } }}><Home size={16}/></button>}
+      {onBack && <button type="button" className="performance-connect" onClick={() => { if (projectStore.save()) { closeJamChooser(false); audition.stop(); onBack(); } }}>← 创作模式</button>}
       <div className="performance-title"><span className="performance-eyebrow">PROJECT ARRANGER</span><h1>Jam · 演奏</h1></div>
       <label className="performance-tempo">BPM <input type="number" min="40" max="240" aria-label="演奏速度 BPM" value={w.bpm} onChange={e => { const value=Math.max(40,Math.min(240,Math.round(Number(e.target.value)||100))); projectStore.patch({bpm:value}); playback.setTempo(value); }}/></label>
       <button type="button" className="performance-connect" title="推子：收到初始值即同步音量、滤波、混响、弯音；两颗旋钮与当前编辑器左右顺序一致，转动直接接管，无需复位。" onClick={() => { void audio.startAudio(); void hardwareInput?.onConnect(); void midiInput.connect(); }}>{midiInput.status === 'connecting' ? '正在连接…' : <>{[hardwareInput?.status === 'connected' && 'Launchpad',midiInput.status === 'connected' && '旋钮推子'].filter(Boolean).join(' · ') || '连接控制器'}{hardwareInput?.status === 'connected' || midiInput.status === 'connected' ? ' 已连接' : ''}</>}</button>
     </header>
     <JamProjectControls project={project} projects={library.projects}
       onNew={() => openProject(null)} onOpen={openProject} onRename={projectStore.rename} transient={transientProject}/>
-    <div ref={workbench} className="template-jam-workbench studio-workbench">
-      <main className="studio-main" aria-label="乐句工作台">
-        {humControl ? createElement(humControl, {
-          key: project.id, projectId: project.id, projectStore, jamPlaying: running,
-          active, enabled: active && draft?.trackId === 'melody',
-          pauseJam: () => { if (audition.getTrack()) audition.pause(); else playback.stop(); },
-          emptyMelodyId: draft?.trackId === 'melody' && !hasJamNotes(draft) ? draft.editingTemplateId : undefined,
-          showRecording: phrase => {
+    <div ref={workbench} className="template-jam-workbench studio-workbench" data-chooser-open={Boolean(activeChooser)}>
+      <main className="studio-main" aria-label="乐句工作台" inert={narrowChooser && Boolean(activeChooser)}>
+        {HumControl ? <HumControl key={project.id} projectId={project.id} projectStore={projectStore} jamPlaying={running}
+          active={active} enabled={active && draft?.trackId === 'melody'}
+          pauseJam={() => { if (audition.getTrack()) audition.pause(); else playback.stop(); }}
+          emptyMelodyId={draft?.trackId === 'melody' && !hasJamNotes(draft) ? draft.editingTemplateId : undefined}
+          showRecording={phrase => {
             pendingReveal.current = phrase.slotIndex;
             launcherNav.current?.revealSlot(phrase.slotIndex);
             openEditor('melody', phrase, { autoStart: false });
-          },
-        }, renderMain) : renderMain()}
+          }}>{renderMain}</HumControl> : renderMain()}
       </main>
       <aside id="jam-studio-effects" className="jam-effects studio-effects" data-track={fx.selectedTrack}><header className="studio-effects-heading"><h2>现场效果</h2><button type="button" className="studio-text-button" title="恢复四轨的平衡音量，再用推子微调" onClick={() => { if(projectStore.patch({volumes:Object.fromEntries(TRACKS.map(t=>[t,0]))})) setMessage('四轨音量已平衡。'); }}>平衡四轨</button></header><div className="effect-targets" role="group" aria-label="效果目标轨道">{TRACKS.map(t => <button type="button" key={t} aria-pressed={fx.selectedTracks.includes(t)} onClick={() => effects.toggleTrack(t)}>{LABELS[t]}</button>)}</div>
         <JamPerformanceDeck key={project.id} effects={effects} session={w} enabled={active && running && !status.loading} hardwarePitch={midiInput.faderPositions.pitch?.value} changeMix={changeMix}/>
       </aside>
+      {activeChooser && <JamSelectionPanel key={`${project.id}:${activeChooser.mode}:${activeChooser.role}`}
+        {...chooserProps} timbreLabel={timbreLabel}/>}
     </div>
     {(library.error || status.error || midiInput.errorMessage || message) && <footer className="template-jam-transport studio-transport"><span role="status">{library.error || status.error || midiInput.errorMessage || message}</span>{library.error && <button type="button" onClick={() => { if (projectStore.save()) setMessage(''); }}>重试</button>}</footer>}
     {deleteTarget && <TemplateDialog titleId="delete-template-title" onClose={() => setDeleteTarget(null)}><h2 id="delete-template-title">删除「{deleteTarget.name}」？</h2><p>该轨后面的乐句会依次补位，已放入创作时间线的乐句会保留。</p><button type="button" onClick={() => removePhrase(deleteTarget)}>删除</button><button type="button" onClick={() => setDeleteTarget(null)}>取消</button></TemplateDialog>}

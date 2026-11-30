@@ -28,7 +28,7 @@ export function incompatibleJamDrumKeys(phrases, nextTimbre) {
     return instrument.startsWith('midi:') && ![36, 38, 42].includes(drumKeyFromInstrument(instrument));
   }).map(drumKeyFromInstrument);
 }
-function jamTimbreConflictKeys(workspace, role, timbreId) {
+export function jamTimbreConflictKeys(workspace, role, timbreId) {
   if (!TRACKS.includes(role)) return [];
   const phrases = [...workspace.templates[role], workspace.draftsByTrack?.[role],
     workspace.draft?.trackId === role && workspace.draft].filter(Boolean);
@@ -230,8 +230,8 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
     }
     state = { ...(error && !retainOnFailure ? state : next), error }; listeners.forEach(fn => fn()); return !error;
   }
-  function patch(value) {
-    return commit({ ...state, projects: state.projects.map(p => p.id === state.activeId ? { ...p, workspace: { ...p.workspace, ...copy(value) } } : p) });
+  function patch(value, retainOnFailure = true) {
+    return commit({ ...state, projects: state.projects.map(p => p.id === state.activeId ? { ...p, workspace: { ...p.workspace, ...copy(value) } } : p) }, retainOnFailure);
   }
   return {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }, getSnapshot: () => state, current,
@@ -369,7 +369,7 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
           draftsByTrack: w.draftsByTrack.drums ? { ...w.draftsByTrack, drums: normalize(w.draftsByTrack.drums) } : w.draftsByTrack,
           draft: w.draft?.trackId === 'drums' ? normalize(w.draft) : w.draft,
         } : {}),
-      });
+      }, false);
     },
     saveTemplate(draft, name, id = null, { slotIndex } = {}) {
       const t = draft.trackId;
