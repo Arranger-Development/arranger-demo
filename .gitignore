@@ -14,3 +14,4 @@ dist/
 /public/samples/*-old/
 /public/samples/.DS_Store
 /public/samples/*/.DS_Store
+/.ringo-render-assets/

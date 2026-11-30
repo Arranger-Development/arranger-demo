@@ -28,7 +28,14 @@ RINGO_PUBLIC_ORIGIN=http://localhost:3001 node --env-file=.env.server.local serv
 
 在同一个浏览器配置和本地地址中在线生成并保存路演备用 Jam 工程。配置本机 SF2 和现有 WAV 资源后断网复验播放、编辑及重开。浏览器按来源保存工程，本机地址和 Render 上的工程各自独立。
 
-## Render 受邀版
+## Render 免费受邀版
+
+1. 在新加坡创建 Node Web Service，连接已验收的发布分支，选择 Free。关闭自动部署，健康检查填 `/healthz`。构建命令填 `npm ci --include=dev && npm run build:render-free`，启动命令填 `npm start`。
+2. 配置 `NODE_VERSION=22.22.0` 和 `RINGO_SOUNDFONT_PATH=.ringo-render-assets/generaluser-gs-9575028c.sf2`。构建脚本会从作者的固定 Git 版本下载音色库和授权说明，分别校验 SHA-256，再构建受邀页面。音色库随服务部署，由受会话保护的音色 API 提供。
+3. 在 **Environment** 中填写 `DASHSCOPE_API_KEY`、与该 Key 同业务空间和地域的 `DASHSCOPE_BASE_URL`、`DASHSCOPE_MODEL=qwen3.8-flash` 和访客口令 `RINGO_DEMO_ACCESS_CODE`。选择 **Save and deploy**，然后检查 `/healthz`、`/readyz` 和 `/arranger-demo/`。
+4. 免费实例闲置会休眠。保持 `RINGO_DATA_DIR` 未设置，匿名 PMF 事件文件留到有持久盘的版本。Jam 工程仍保存在浏览器。
+
+## Render 常驻受邀版
 
 1. 将已验收的代码提交连接到 Render Web Service。可使用仓库中的 `render.yaml`，也可新建一个新加坡 Node Web Service。选择 0.5 CPU／512 MB 常驻实例，挂载 1 GB 磁盘至 `/var/data`，关闭自动部署，使用 `/healthz`。构建命令是 `npm ci --include=dev && npm run build:demo`，启动命令是 `npm start`。
 2. 在服务的 **Environment** 里填写 `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL` 和 `RINGO_DEMO_ACCESS_CODE`。百炼 Key 来自正在使用的百炼业务空间。API 地址须同地域并以 `/compatible-mode/v1` 结尾，例如 `https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`。默认模型 `qwen3.8-flash`。访客只需要独立的 Demo 口令。

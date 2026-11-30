@@ -13,7 +13,8 @@
     "preview:hum": "vite preview --config vite.hum-preview.config.js",
     "dev:api": "node --env-file=.env.server.local --watch server/index.js",
     "start": "node server/index.js",
-    "build:demo": "node scripts/build-demo.js"
+    "build:demo": "node scripts/build-demo.js",
+    "build:render-free": "node scripts/build-render-free.js"
   },
   "dependencies": {
     "@spotify/basic-pitch": "1.0.1",
