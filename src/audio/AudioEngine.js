@@ -1,5 +1,7 @@
 import { createPerformanceEffects } from './performanceEffects.js';
 import SampleBufferCache from './SampleBufferCache.js';
+import { getSoundFontTimbre } from './soundfont/events.js';
+import { createRealtimeSoundFont } from './soundfont/realtime.js';
 import { createMasterOutput } from './masterOutput.js';
 import { createTrackMixOutput, disposeTrackMixOutput } from './trackMixBalance.js';
 import {
@@ -303,6 +305,13 @@ export default class AudioEngine {
 
   async createJamArpeggioVoice(timbreId) {
     await this.preparePerformanceEffects();
+    if (getSoundFontTimbre(timbreId)) {
+      await this.prepareSoundFont(timbreId);
+      return {
+        trigger: (note, time, duration) => this.triggerSoundFont({ timbreId, trackId: 'melody', note, duration }, time),
+        dispose: () => this.soundFont?.stop(this.immediate(), 'melody'),
+      };
+    }
     const sampler = this.createMelodyInputSampler(timbreId);
     if (!sampler) throw new Error('Arpeggio sampler unavailable');
     sampler.disconnect();
@@ -514,6 +523,7 @@ export default class AudioEngine {
     const trackType = getTrackTypeFromInstanceId(trackId);
     if (!trackType) return null;
     const volume = this.getTrackVolume(trackId);
+    this.soundFont?.refreshTrack(trackId, this.immediate());
     const nodes = this.getInstanceAudioNodes(trackId, trackType, { create: false });
     if (trackType === 'drums') {
       this.drumTrackBanks.get(trackId)?.forEach((bank, id) => bank.players.forEach((player) => (
@@ -722,7 +732,59 @@ export default class AudioEngine {
     return this.melodyTrackBanks.get(trackId)?.get(this.getMelodyBankKey(timbreId, playbackMode));
   }
 
+  async prepareSoundFont(timbreId) {
+    if (!getSoundFontTimbre(timbreId)) return false;
+    if (!this.soundFontPromise) {
+      this.soundFontPromise = this.startAudio().then(() => {
+        const toneContext = this.getToneContext();
+        const outputs = new WeakSet();
+        return createRealtimeSoundFont(toneContext?.rawContext, {
+          createWorkletNode: toneContext?.createAudioWorkletNode?.bind(toneContext),
+          connectTrack: (output, trackId, time) => {
+            if (this.performanceEffects && ['drums', 'chord', 'bass', 'melody'].includes(trackId)) {
+              output.gain.value = 1;
+              this.performanceEffects.connect(output, trackId);
+            } else {
+              if (!outputs.has(output)) {
+                output.connect(this.getTrackMixOutput(trackId));
+                outputs.add(output);
+              }
+              const volume = this.getTrackVolume(trackId);
+              output.gain.setValueAtTime(volume === -Infinity ? 0 : 10 ** (volume / 20), time);
+            }
+          },
+          onError: () => { this.soundFont = null; this.soundFontPromise = null; },
+        });
+      }).then((soundFont) => {
+        this.soundFont = soundFont;
+        return true;
+      }).catch((error) => {
+        this.soundFontPromise = null;
+        throw error;
+      });
+    }
+    return this.soundFontPromise;
+  }
+
+  triggerSoundFont(event, time, bpm = this.getStartedTransport()?.bpm?.value ?? DEFAULT_BPM) {
+    return this.soundFont?.trigger(event, time, bpm) ?? false;
+  }
+
+  async auditionSoundFont(timbreId, trackId, options = {}) {
+    const playId = this.playRequestId;
+    const trackRequestId = this.melodyTrackRequestIds.get(trackId) ?? 0;
+    const ready = await this.prepareSoundFont(timbreId);
+    if (!ready || this.playRequestId !== playId
+      || trackRequestId !== (this.melodyTrackRequestIds.get(trackId) ?? 0)) return false;
+    const timbre = getSoundFontTimbre(timbreId);
+    const selection = timbre.kind === 'percussion'
+      ? { midiKey: options.instrument == null ? timbre.drumMidiRanges?.[0]?.[0] : undefined }
+      : { note: trackId === 'bass' ? 'C2' : 'C4' };
+    return this.triggerSoundFont({ ...selection, ...options, timbreId, trackId }, this.immediate(), options.bpm);
+  }
+
   async prepareMelodyTimbre(timbreId, trackId, playbackMode) {
+    if (getSoundFontTimbre(timbreId)) return this.prepareSoundFont(timbreId);
     // The editor changes the global timbre, so prepare every existing Melody
     // channel before it commits that change. Playback can prepare one channel.
     if (trackId === undefined) {
@@ -894,6 +956,7 @@ export default class AudioEngine {
   }
 
   async prepareDrumTimbre(timbreId, trackId = 'drums') {
+    if (getSoundFontTimbre(timbreId)) return this.prepareSoundFont(timbreId);
     const definition = getPerformanceSampleBank('drums', timbreId);
     if (!definition) return false;
     await this.startAudio();
@@ -937,6 +1000,7 @@ export default class AudioEngine {
     trackId = 'drums',
     timbreId,
   ) {
+    if (getSoundFontTimbre(timbreId)) return this.triggerSoundFont({ instrument, timbreId, trackId }, time);
     if (!DRUMS_INSTRUMENT_IDS.includes(instrument)) return false;
 
     const nodes = trackId === 'drums'
@@ -977,6 +1041,13 @@ export default class AudioEngine {
     const trackId = options.trackId ?? 'drums';
     const triggerTime = time ?? (options.immediate ? this.immediate() : this.now());
     const instrumentList = Array.isArray(instruments) ? instruments : [instruments];
+    if (getSoundFontTimbre(options.timbreId)) {
+      await this.prepareSoundFont(options.timbreId);
+      if (requestId !== this.playRequestId) return [];
+      return instrumentList.filter((instrument) => this.triggerSoundFont({
+        instrument, trackId, timbreId: options.timbreId, velocity: options.velocity,
+      }, Math.max(triggerTime, this.immediate()), options.bpm));
+    }
     const volume = this.getTrackVolume(trackId);
     return instrumentList
       .filter((instrument) => (
@@ -1258,6 +1329,7 @@ export default class AudioEngine {
   }
 
   triggerMelodyBankEvent(event, time, bpm = DEFAULT_BPM) {
+    if (getSoundFontTimbre(event.timbreId)) return this.triggerSoundFont(event, time, bpm);
     const trackId = event.trackId ?? 'melody';
     const bank = this.getMelodyBank(event.timbreId, trackId, event.playbackMode);
     if (!bank?.ready) return false;
@@ -1365,6 +1437,7 @@ export default class AudioEngine {
       nodes?.drumPlayers?.clear();
     }
     this.instanceAudioNodes.delete(trackId);
+    this.soundFont?.removeTrack(trackId, this.immediate());
     if (trackId !== trackType) {
       disposeTrackMixOutput(this.trackMixOutputs?.get(trackId));
       this.trackMixOutputs?.delete(trackId);
@@ -1432,6 +1505,20 @@ export default class AudioEngine {
 
     this.stopMelodyPreview();
     const requestId = this.melodyPreviewRequestId;
+    if (getSoundFontTimbre(timbreId)) {
+      await this.prepareSoundFont(timbreId);
+      if (requestId !== this.melodyPreviewRequestId) return false;
+      const session = {
+        trackId, timbreId, timerIds: new Set(),
+        sampler: { releaseAll: (time) => this.soundFont?.stop(time, trackId) },
+      };
+      this.melodyPreviewSession = session;
+      const now = this.now();
+      normalizedNotes.forEach((note, index) => this.triggerSoundFont({
+        note, trackId, timbreId, duration: intervalSeconds,
+      }, now + index * intervalSeconds));
+      return true;
+    }
     const normalizedTimbreId = this.getMelodyTimbreId(timbreId);
     const prepared = await this.prepareMelodyTimbre(normalizedTimbreId, trackId);
     if (!prepared || requestId !== this.melodyPreviewRequestId) return false;
@@ -1620,6 +1707,7 @@ export default class AudioEngine {
 
   triggerChordEvent(event, time = this.now()) {
     const trackId = event.trackId ?? 'chord';
+    if (getSoundFontTimbre(event.timbreId)) return this.triggerSoundFont({ ...event, trackId }, time);
     if (event.timbreId) {
       const bank = this.getMelodyBank(event.timbreId, trackId, event.playbackMode);
       if (!bank?.ready) {
@@ -1780,6 +1868,11 @@ export default class AudioEngine {
       this.jamArpeggiator?.schedule(this.transportAbsoluteStep, time, transport.bpm?.value ?? DEFAULT_BPM);
       for (const event of adapter.getEventsForFlatStep(this.transportAbsoluteStep - (nextSnapshot?.stepOffset ?? 0))) {
         if (this.audibleTrackIds && !this.audibleTrackIds.has(event.trackId)) continue;
+        if (getSoundFontTimbre(event.timbreId)) {
+          const bpm = transport.bpm?.value ?? DEFAULT_BPM;
+          this.triggerSoundFont(event, time + (event.timingOffset ?? 0) * 60 / bpm / 4, bpm);
+          continue;
+        }
         if (event.type === 'drums') {
           const trackId = event.trackId ?? 'drums';
           const secondsPerSixteenth = 60 / (transport.bpm?.value ?? DEFAULT_BPM) / 4;
@@ -1916,6 +2009,7 @@ export default class AudioEngine {
     const matrix = source?.matrix ?? source;
     const drumTimbres = new Map((options.additionalDrumTimbres ?? []).map(({ trackId, timbreId }) => [`${trackId}:${timbreId}`, [trackId, timbreId]]));
     const trackTimbres = new Map();
+    let soundFontTimbreId;
     const addTimbre = (trackId, timbreId, playbackMode) => trackTimbres.set(
       `${trackId}:${this.getMelodyBankKey(timbreId, playbackMode)}`, [trackId, timbreId, playbackMode],
     );
@@ -1926,7 +2020,12 @@ export default class AudioEngine {
     for (const [trackId, bars] of Object.entries(matrix ?? {})) {
       if (!Array.isArray(bars)) continue;
       for (const cell of bars.flat()) {
-        const bank = getPerformanceSampleBank(getTrackTypeFromInstanceId(trackId), cell?.requestedTimbreId ?? cell?.timbreId);
+        const timbreId = cell?.requestedTimbreId ?? cell?.timbreId;
+        if (getSoundFontTimbre(timbreId)) {
+          soundFontTimbreId = timbreId;
+          continue;
+        }
+        const bank = getPerformanceSampleBank(getTrackTypeFromInstanceId(trackId), timbreId);
         if (bank?.track === 'drums') drumTimbres.set(`${trackId}:${bank.id}`, [trackId, bank.id]);
         if (bank && bank.track !== 'drums') addTimbre(trackId, bank.id, cell.playbackMode ?? 'natural');
         if (!bank && ['melody', 'note', 'notes'].includes(cell?.type) && cell.timbreId) {
@@ -1938,6 +2037,7 @@ export default class AudioEngine {
       baseSamplesReady,
       Promise.all([...drumTimbres.values()].map(([trackId, id]) => this.prepareDrumTimbre(id, trackId))),
       Promise.all([...trackTimbres.values()].map(([trackId, id, mode]) => this.prepareMelodyTimbre(id, trackId, mode))),
+      soundFontTimbreId ? this.prepareSoundFont(soundFontTimbreId) : null,
     ]);
     if (drumsReady.some((ready) => !ready)) throw new Error('鼓组音色加载失败，请重试');
     if (timbresReady.some((ready) => !ready)) throw new Error('音色加载失败，请重试');
@@ -1968,6 +2068,7 @@ export default class AudioEngine {
   }
 
   async pause() {
+    this.soundFont?.stop(this.immediate());
     this.playRequestId += 1;
     this.transportRunning = false;
     this.getStartedTransport()?.pause?.();
@@ -1976,6 +2077,7 @@ export default class AudioEngine {
   }
 
   async stop(time = this.now()) {
+    this.soundFont?.stop(time);
     this.playRequestId += 1;
     this.transportRunning = false;
     this.stopDrumsPatternPreview();
@@ -1992,6 +2094,7 @@ export default class AudioEngine {
   }
 
   stopAllVoices(time = this.now()) {
+    this.soundFont?.stop(time);
     this.jamArpeggiator?.stop();
     this.stopMelodyVoices(time);
     this.bassSampler?.releaseAll?.(time);
@@ -2012,6 +2115,7 @@ export default class AudioEngine {
   stopTrackVoices(trackId, time = this.now(), { preserveEffects = false } = {}) {
     const type = getTrackTypeFromInstanceId(trackId);
     if (!type) return;
+    this.soundFont?.stop(time, trackId);
     if (!preserveEffects) this.performanceEffects?.releaseTrack?.(trackId, time);
     this.melodyTrackRequestIds.set(trackId, (this.melodyTrackRequestIds.get(trackId) ?? 0) + 1);
     if (type !== 'melody') this.releaseMelodyBanks(time, trackId);

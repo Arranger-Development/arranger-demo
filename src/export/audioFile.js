@@ -4,12 +4,16 @@ import { usesNaturalSampleTail } from '../domain/notePerformances.js';
 import { createMatrixPlaybackAdapter } from '../audio/matrixPlaybackAdapter.js';
 import { getPitchedSampleBank, getPerformanceSampleBank } from '../data/performanceTimbres.js';
 import { createTrackMixOutput } from '../audio/trackMixBalance.js';
+import { createMasterOutput } from '../audio/masterOutput.js';
+import { getSoundFontTimbre } from '../audio/soundfont/events.js';
+import { createOfflineSoundFont } from '../audio/soundfont/offline.js';
 import {
   BEATS_PER_BAR,
   DEFAULT_BPM,
   STEPS_PER_BAR,
 } from '../domain/musicConstants.js';
 
+export const RINGO_RENDER_VERSION = 'ringo-browser-v1';
 const SAMPLE_RATE = 44_100;
 const TAIL_SECONDS = 3;
 const MASTER_GAIN = 0.62;
@@ -114,7 +118,7 @@ function getEventVolume(state, event) {
 }
 
 function collectProjectEvents(state, options = {}) {
-  const trackOrder = state.trackOrder ?? [];
+  const trackOrder = state.trackOrder ?? Object.keys(state.matrix ?? {});
   const allowedTrackIds = Array.isArray(options.trackIds)
     ? new Set(options.trackIds.filter((trackId) => typeof trackId === 'string'))
     : null;
@@ -265,63 +269,89 @@ function audioBufferToWavBlob(buffer) {
   return new Blob([data], { type: 'audio/wav' });
 }
 
-async function renderWholeProjectToWav(state, options = {}) {
-  if (!state?.matrix) throw new TypeError('A project matrix is required to render audio.');
-  const OfflineContext = getOfflineAudioContext();
-  if (!OfflineContext) {
-    throw new Error('这个浏览器不支持离线音频渲染，无法导出 WAV。');
+function partitionAudioEvents(events, melodyTimbreId) {
+  const samples = [];
+  const soundFont = [];
+  for (const event of events) {
+    if (getSoundFontTimbre(event.timbreId)) soundFont.push(event);
+    else samples.push({ event, selections: getSampleSelections(event, melodyTimbreId) });
   }
+  return { samples, soundFont };
+}
 
-  const bpm = Number.isFinite(state.bpm) && state.bpm > 0 ? state.bpm : DEFAULT_BPM;
-  const projectDuration = getTotalBars(state) * BEATS_PER_BAR * 60 / bpm;
-  const context = new OfflineContext(2, Math.ceil((projectDuration + TAIL_SECONDS) * SAMPLE_RATE), SAMPLE_RATE);
-  const master = context.createGain();
-  master.gain.value = MASTER_GAIN;
-  master.connect(context.destination);
-  const trackOutputs=new Map();
-  const outputFor=event=>{
-    if (!trackOutputs.has(event.trackId)) trackOutputs.set(event.trackId,options.balance === false ? master : createTrackMixOutput(context,event.trackId,master));
-    return trackOutputs.get(event.trackId);
-  };
-
-  const events = collectProjectEvents(state, options);
-  const selections = events.map((event) => ({
-    event,
-    selections: getSampleSelections(event, state.melodyTimbreId),
-  }));
-  const sampleBuffers = await loadSampleBuffers(
-    context,
-    new Set(selections.flatMap(({ selections: items }) => items.map(({ file }) => file))),
-  );
-
-  selections.forEach(({ event, selections: items }) => {
-    const eventTime = getEventTime(event, bpm);
-    const duration = getDurationSeconds(event, bpm);
-    items.forEach((selection) => {
-      const buffer = sampleBuffers.get(selection.file);
-      if (buffer) {
-        scheduleSample(context, outputFor(event), buffer, selection, event, state, bpm);
-      } else {
-        scheduleFallbackTone(
-          context,
-          outputFor(event),
-          eventTime,
-          duration,
-          selection.noteMidi,
-          event.type === 'drums',
-          getEventVolume(state, event),
-        );
-      }
-    });
-  });
-
-  const renderedBuffer = await context.startRendering();
-  return {
-    blob: audioBufferToWavBlob(renderedBuffer),
-    durationSeconds: projectDuration,
+function createExportOutputs(context, options, hasSoundFont) {
+  const master = hasSoundFont ? createMasterOutput(context) : context.createGain();
+  if (!hasSoundFont) {
+    master.gain.value = MASTER_GAIN;
+    master.connect(context.destination);
+  }
+  const tracks = new Map();
+  return (trackId) => {
+    if (!tracks.has(trackId)) {
+      tracks.set(trackId, options.balance === false ? master : createTrackMixOutput(context, trackId, master));
+    }
+    return tracks.get(trackId);
   };
 }
 
+function scheduleSoundFontTracks(context, state, tracks, outputFor, offset = 0) {
+  for (const { trackId, left, right } of tracks) {
+    const buffer = context.createBuffer(2, left.length, SAMPLE_RATE);
+    buffer.copyToChannel(left, 0);
+    buffer.copyToChannel(right, 1);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const gain = context.createGain();
+    gain.gain.value = getGainValue(getTrackOutputVolume(state.volumes?.[trackId], state.mutedTracks?.[trackId]));
+    source.connect(gain).connect(outputFor(trackId));
+    source.start(offset);
+  }
+}
+
+function verifySampleBuffers(samples, buffers, strictSamples) {
+  if (!strictSamples) return;
+  const unavailable = samples.find(({ selections }) =>
+    !selections.length || selections.some(({ file }) => !buffers.get(file)));
+  if (unavailable) throw new Error(`音轨 ${unavailable.event.trackId} 的采样不可用，无法导出评分音频。`);
+}
+
+async function renderWholeProjectToWav(state, options = {}) {
+  if (!state?.matrix) throw new TypeError('A project matrix is required to render audio.');
+  const OfflineContext = getOfflineAudioContext();
+  if (!OfflineContext) throw new Error('这个浏览器不支持离线音频渲染，无法导出 WAV。');
+
+  const bpm = Number.isFinite(state.bpm) && state.bpm > 0 ? state.bpm : DEFAULT_BPM;
+  const projectDuration = getTotalBars(state) * BEATS_PER_BAR * 60 / bpm;
+  const frameCount = Math.ceil((projectDuration + TAIL_SECONDS) * SAMPLE_RATE);
+  const context = new OfflineContext(2, frameCount, SAMPLE_RATE);
+  const events = collectProjectEvents(state, options);
+  if (options.strictSamples && !events.length) throw new Error('工程没有可用于评分的音频。');
+  const { samples, soundFont } = partitionAudioEvents(events, state.melodyTimbreId);
+  const outputFor = createExportOutputs(context, options, soundFont.length > 0);
+  const sampleBuffers = await loadSampleBuffers(
+    context, new Set(samples.flatMap(({ selections }) => selections.map(({ file }) => file))),
+  );
+  verifySampleBuffers(samples, sampleBuffers, options.strictSamples);
+  for (const { event, selections } of samples) {
+    for (const selection of selections) {
+      const output = outputFor(event.trackId);
+      const buffer = sampleBuffers.get(selection.file);
+      if (buffer) scheduleSample(context, output, buffer, selection, event, state, bpm);
+      else scheduleFallbackTone(context, output, getEventTime(event, bpm), getDurationSeconds(event, bpm),
+        selection.noteMidi, event.type === 'drums', getEventVolume(state, event));
+    }
+  }
+
+  const renderer = await createOfflineSoundFont(soundFont, bpm, SAMPLE_RATE, getEventTime, options.signal);
+  try {
+    if (options.signal?.aborted) throw new DOMException('导出已取消', 'AbortError');
+    if (renderer) scheduleSoundFontTracks(context, state, await renderer.render(0, frameCount), outputFor);
+    const renderedBuffer = await context.startRendering();
+    return { blob: audioBufferToWavBlob(renderedBuffer), durationSeconds: projectDuration };
+  } finally {
+    renderer?.dispose();
+  }
+}
 
 // Render with preroll long enough to reproduce every voice that crosses a chunk
 // boundary. Only trimmed PCM chunks survive each iteration, never a full-song float buffer.
@@ -335,11 +365,13 @@ async function renderProjectToWav(state, options = {}) {
   if (!OfflineContext) throw new Error('这个浏览器不支持离线音频渲染，无法导出 WAV。');
   if (!Number.isFinite(chunkSeconds) || chunkSeconds <= 0) throw new Error('Invalid audio chunk length');
   const events = collectProjectEvents(state, options);
-  const selections = events.map((event) => ({ event, selections: getSampleSelections(event, state.melodyTimbreId) }));
+  if (options.strictSamples && !events.length) throw new Error('工程没有可用于评分的音频。');
+  const { samples, soundFont } = partitionAudioEvents(events, state.melodyTimbreId);
   const decodeContext = new OfflineContext(2, 1, SAMPLE_RATE);
-  const buffers = await loadSampleBuffers(decodeContext, new Set(selections.flatMap((s) => s.selections.map((i) => i.file))));
+  const buffers = await loadSampleBuffers(decodeContext, new Set(samples.flatMap((s) => s.selections.map((i) => i.file))));
+  verifySampleBuffers(samples, buffers, options.strictSamples);
   let longestTail = 3;
-  for (const { event, selections: items } of selections) for (const item of items) {
+  for (const { event, selections: items } of samples) for (const item of items) {
     const rate = Number.isInteger(item.noteMidi) ? 2 ** ((item.noteMidi-item.sampleMidi)/12) : 1;
     const natural = buffers.get(item.file)?.duration / rate || 0.5;
     const gateDuration = event.gateDuration && !usesNaturalSampleTail(event);
@@ -355,36 +387,40 @@ async function renderProjectToWav(state, options = {}) {
   text(0,'RIFF'); view.setUint32(4,36+frameCount*4,true); text(8,'WAVE'); text(12,'fmt ');
   view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,2,true); view.setUint32(24,SAMPLE_RATE,true);
   view.setUint32(28,SAMPLE_RATE*4,true); view.setUint16(32,4,true); view.setUint16(34,16,true); text(36,'data'); view.setUint32(40,frameCount*4,true);
+  const renderer = await createOfflineSoundFont(soundFont, bpm, SAMPLE_RATE, getEventTime, options.signal);
   const parts = [header];
-  for (let first=0;first<frameCount;first+=chunkFrames) {
-    if (options.signal?.aborted) throw new DOMException('导出已取消','AbortError');
-    const end = Math.min(frameCount,first+chunkFrames); const renderFirst = Math.max(0,first-preroll);
-    const offset = renderFirst/SAMPLE_RATE;
-    const context = new OfflineContext(2,end-renderFirst,SAMPLE_RATE);
-    const master = context.createGain(); master.gain.value = MASTER_GAIN; master.connect(context.destination);
-    const trackOutputs=new Map();
-    const outputFor=event=>{
-      if (!trackOutputs.has(event.trackId)) trackOutputs.set(event.trackId,options.balance === false ? master : createTrackMixOutput(context,event.trackId,master));
-      return trackOutputs.get(event.trackId);
-    };
-    for (const { event, selections: items } of selections) {
-      const time = getEventTime(event,bpm);
-      if (time < offset || time >= end/SAMPLE_RATE) continue;
-      for (const item of items) {
-        const buffer = buffers.get(item.file);
-        if (buffer) scheduleSample(context,outputFor(event),buffer,item,event,state,bpm,offset);
-        else scheduleFallbackTone(context,outputFor(event),time-offset,getDurationSeconds(event,bpm),item.noteMidi,event.type==='drums',getEventVolume(state,event));
+  try {
+    for (let first=0;first<frameCount;first+=chunkFrames) {
+      if (options.signal?.aborted) throw new DOMException('导出已取消','AbortError');
+      const end = Math.min(frameCount,first+chunkFrames); const renderFirst = Math.max(0,first-preroll);
+      const offset = renderFirst/SAMPLE_RATE;
+      const context = new OfflineContext(2,end-renderFirst,SAMPLE_RATE);
+      const outputFor = createExportOutputs(context, options, soundFont.length > 0);
+      if (renderer) {
+        const renderedTracks = await renderer.render(first, end - first);
+        scheduleSoundFontTracks(context, state, renderedTracks, outputFor, (first - renderFirst) / SAMPLE_RATE);
       }
+      for (const { event, selections: items } of samples) {
+        const time = getEventTime(event,bpm);
+        if (time < offset || time >= end/SAMPLE_RATE) continue;
+        for (const item of items) {
+          const buffer = buffers.get(item.file);
+          if (buffer) scheduleSample(context,outputFor(event.trackId),buffer,item,event,state,bpm,offset);
+          else scheduleFallbackTone(context,outputFor(event.trackId),time-offset,getDurationSeconds(event,bpm),item.noteMidi,event.type==='drums',getEventVolume(state,event));
+        }
+      }
+      const rendered = await context.startRendering();
+      const pcm = new ArrayBuffer((end-first)*4); const data = new DataView(pcm);
+      const channels = [rendered.getChannelData(0),rendered.getChannelData(1)];
+      for(let frame=first;frame<end;frame++) for(let ch=0;ch<2;ch++) {
+        const sample = Math.max(-1,Math.min(1,channels[ch][frame-renderFirst]));
+        data.setInt16((frame-first)*4+ch*2,Math.round(sample*0x7fff),true);
+      }
+      parts.push(new Blob([pcm]));
+      options.onProgress?.(end/frameCount);
     }
-    const rendered = await context.startRendering();
-    const pcm = new ArrayBuffer((end-first)*4); const data = new DataView(pcm);
-    const channels = [rendered.getChannelData(0),rendered.getChannelData(1)];
-    for(let frame=first;frame<end;frame++) for(let ch=0;ch<2;ch++) {
-      const sample = Math.max(-1,Math.min(1,channels[ch][frame-renderFirst]));
-      data.setInt16((frame-first)*4+ch*2,Math.round(sample*0x7fff),true);
-    }
-    parts.push(new Blob([pcm]));
-    options.onProgress?.(end/frameCount);
+  } finally {
+    renderer?.dispose();
   }
   return { blob: new Blob(parts,{ type:'audio/wav' }), durationSeconds: duration };
 }

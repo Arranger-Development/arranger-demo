@@ -186,7 +186,7 @@ test('applying the recommendation loads the complete eight-bar Chill arrangement
   });
 });
 
-test('multimodal UI keeps the approved Notion analysis copy and interactive instrument picker', async () => {
+test('recognizes live candidate actions and keeps the arranger tempo controls', async () => {
   const [
     screenSource,
     bpmSource,
@@ -201,56 +201,11 @@ test('multimodal UI keeps the approved Notion analysis copy and interactive inst
     readFile(new URL('../src/index.css', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(screenSource, /accept=\{mode\.accept\}/);
-  assert.match(screenSource, /controls[\s\S]*muted[\s\S]*playsInline/);
-  assert.match(screenSource, /RotaryKnob/);
-  assert.doesNotMatch(screenSource, /function ChoiceChips/);
-  assert.match(screenSource, /function TrackRecommendationPicker/);
-  assert.match(screenSource, /MULTIMODAL_RECOMMENDATION\.tracks\.slice\(0, 4\)/);
-  assert.match(screenSource, /entry-track-list/);
-  assert.doesNotMatch(screenSource, /track-timbre-options|track-recommendation-change/);
-  assert.match(screenSource, /entry-results-body/);
-  assert.match(screenSource, /showFallbackCopy=\{false\}/);
-  assert.match(screenSource, /label="BPM"/);
-  assert.match(screenSource, /KeyDial/);
-
-  const resultsViewSource = screenSource.slice(
-    screenSource.indexOf('function ResultsView'),
-    screenSource.indexOf('function MultimodalFlowScreen'),
-  );
-  [
-    '画面描述',
-    '地面略微潮湿，刚下过雨，几个滑板青年悠闲地在街头漫步，穿着打扮符合日式街头潮流',
-    '曲风描述',
-    '整体应接近City Pop质感，音色听起来温暖、柔和；节奏中速偏慢，听起来悠闲舒缓的同时有较强的律动感，符合图中人物穿着的潮流感和街头感；旋律应偏向轻松明亮，同时有一定都市霓虹的现代感',
-    'AI音乐风格建议',
-    '速度与调性',
-    '中速偏慢',
-    '中速偏慢 · 4/4拍',
-    '乐器搭配',
-  ].forEach((copy) => assert.match(resultsViewSource, new RegExp(copy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))));
-
-  [
-    '旋律和声',
-    'Doo-Wop',
-    'Cmaj7 - Am7 - Fmaj7 - G7',
-    'Chill · 雨夜街头',
-    'AI 推荐这 4 条轨道',
-    '画面分析完成',
-    '生成完整编曲',
-    '查看和弦顺序与段落安排',
-    '8 小节',
-  ].forEach((copy) => assert.doesNotMatch(resultsViewSource, new RegExp(copy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))));
-  [
-    '鼓',
-    '和弦',
-    '低音',
-    '旋律',
-    '柔和电子鼓',
-    '温暖电钢琴',
-    '圆润电贝司',
-    '空气感合成器',
-  ].forEach((copy) => assert.match(screenSource, new RegExp(copy)));
+  assert.match(screenSource, /accept="image\/jpeg,image\/png"/);
+  assert.match(screenSource, /result\.candidates\.map/);
+  assert.match(screenSource, /workspaceFromSessionPack\(candidate\.sessionPack\)/);
+  assert.match(screenSource, /用这版进入 Jam/);
+  assert.doesNotMatch(screenSource, /City Pop|演示编曲建议/);
   assert.match(bpmSource, /BPM_PRESETS\.map/);
   assert.match(bpmSource, /unit = 'BPM'/);
   assert.match(bpmSource, />\{unit\}<\/span>/);

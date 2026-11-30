@@ -6,7 +6,7 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 export default [
   {
     ignores: [
-      'dist', '.vite', '.worktrees',
+      'dist', '.vite', '.worktrees', 'output/**', 'outputs/**',
       '.codex-ringo-bp-build-v1/**',
       '.codex-ringo-bp-professional-v1/**',
       '.codex-ringo-bp.*/**',
@@ -37,7 +37,7 @@ export default [
     },
   },
   {
-    files: ['tests/**/*.js'],
+    files: ['tests/**/*.js', 'server/**/*.js', 'scripts/**/*.js', 'scripts/check-gs-soundfont.mjs'],
     languageOptions: {
       globals: {
         ...globals.node,

@@ -1,4 +1,5 @@
 import { withPerformanceTimbre } from '../data/performanceTimbres.js';
+import { getSoundFontTimbre, midiKeyForDrum } from './soundfont/events.js';
 import {
   CHORD_SPAN,
   STEPS_PER_BAR,
@@ -297,6 +298,7 @@ function createMatrixPlaybackAdapter(matrixSource, options = {}) {
             events = Array.isArray(cell?.drumHits) ? cell.drumHits.filter(hit => extractDrumsInstruments(cell).includes(hit.instrument)).map(hit => ({
               ...createDrumsEvent(bar, step, hit.instrument, cell),
               timingOffset: hit.offsetSteps, durationSteps: hit.durationSteps, velocity: hit.velocity,
+              ...(Number.isInteger(hit.midiKey) ? { midiKey: hit.midiKey } : {}),
             })) : extractDrumsInstruments(cell).map((instrument) => (
               createDrumsEvent(bar, step, instrument, cell)
             ));
@@ -326,15 +328,24 @@ function createMatrixPlaybackAdapter(matrixSource, options = {}) {
           if (trackType === 'melody' && cell?.playbackMode === 'gated' && cell.notePerformances) {
             performances.sort((a, b) => (a.timingOffset ?? 0) - (b.timingOffset ?? 0));
           }
-          return performances.map(event => withPerformanceTimbre({
-            ...event,
-            ...(instanceAware ? { trackId, trackType } : {}),
-            ...(cell?.playbackMode === 'gated' ? { playbackMode: 'gated' } : {}),
-            ...(trackType === 'melody' && cell?.humMelodyTail && {
-              humMelodyTail: true,
-              nextAttackSteps: nextMelodyAttack(trackBars, length, local + (event.timingOffset ?? 0)),
-            }),
-          }, cell?.requestedTimbreId));
+          const soundFont = getSoundFontTimbre(cell?.requestedTimbreId ?? cell?.timbreId);
+          return performances.map((event) => {
+            const resolved = {
+              ...event,
+              ...(instanceAware ? { trackId, trackType } : {}),
+              ...(cell?.playbackMode === 'gated' ? { playbackMode: 'gated' } : {}),
+              ...(trackType === 'melody' && cell?.humMelodyTail && {
+                humMelodyTail: true,
+                nextAttackSteps: nextMelodyAttack(trackBars, length, local + (event.timingOffset ?? 0)),
+              }),
+            };
+            if (soundFont) return {
+              ...resolved,
+              timbreId: soundFont.id,
+              ...(trackType === 'drums' ? { midiKey: midiKeyForDrum(event.instrument, event.midiKey) } : {}),
+            };
+            return withPerformanceTimbre(resolved, cell?.requestedTimbreId);
+          });
         })
     ));
   }

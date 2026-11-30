@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: ringo-live-ai-demo
+    runtime: node
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build:demo
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: ringo-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: DASHSCOPE_API_KEY
+        sync: false
+      - key: DASHSCOPE_BASE_URL
+        sync: false
+      - key: DASHSCOPE_MODEL
+        value: qwen3.8-flash
+      - key: RINGO_DEMO_ACCESS_CODE
+        sync: false
+      - key: RINGO_DATA_DIR
+        value: /var/data/ringo
+      - key: RINGO_SOUNDFONT_PATH
+        value: /var/data/ringo/assets/generaluser-gs-9575028c.sf2

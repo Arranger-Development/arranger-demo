@@ -1,3 +1,4 @@
+import { drumInstrumentFromKey, drumKeyFromInstrument, drumKeysForTimbre, getTimbre } from '../../../shared/arrangement/catalog.js';
 import TemplateDialog from './TemplateDialog.jsx';
 void TemplateDialog;
 import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -22,7 +23,6 @@ import { JAM_PITCHED_PRESETS as DIAL_PITCHED_PRESETS } from '../jamPitchedPreset
 import { getJamTemplateProjects, jamCombinationSnapshot, jamPhrasePlaybackBars, upgradeJamSlotLayout, defaultJamTimbres, jamInstrumentTimbre } from '../jamTemplateProjects.js';
 import { snapshotSection } from '../performanceSession.js';
 import { getDialDrumPreset } from '../../data/dialDrumPresets.js';
-import { PERFORMANCE_SAMPLE_BANKS } from '../../data/performanceTimbres.js';
 import { createJamEffects } from '../jamEffects.js';
 import { createSessionPlayback } from '../sessionPlayback.js';
 import createAudioEngine from '../../audio/createAudioEngine.js';
@@ -40,7 +40,7 @@ const copy = value => structuredClone(value);
 const performanceNow = () => globalThis.performance.now();
 const BACKING_TRACKS = ['chord', 'bass', 'drums'];
 const ART = Object.fromEntries(TRACKS.map(t => [t, `${import.meta.env.BASE_URL}assets/jam-instruments/${t}-v1.png`]));
-const timbreLabel = id => PERFORMANCE_SAMPLE_BANKS[id]?.label ?? ({ 'soft-electronic-kit':'柔和电子鼓', 'warm-electric-piano':'温暖电钢琴', 'round-electric-bass':'圆润电贝司', 'airy-synth-lead':'空气感合成器' })[id] ?? id;
+const timbreLabel = id => getTimbre(id)?.label ?? ({ 'soft-electronic-kit':'柔和电子鼓', 'warm-electric-piano':'温暖电钢琴', 'round-electric-bass':'圆润电贝司', 'airy-synth-lead':'空气感合成器' })[id] ?? id;
 const emptySelection = () => Object.fromEntries(TRACKS.map(t => [t, null]));
 export default function PerformanceMode({ active, genreId, profileId = null, initialBpm, onBack, onHome, controlsRef, hardwareInput, projectStore: providedStore, humControl, arrangeMelody, transientProject = false }) {
   const [projectStore] = useState(() => providedStore ?? getJamTemplateProjects(genreId, profileId, initialBpm));
@@ -151,6 +151,11 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
   const effectivePage = Math.min(page, pageCount - 1);
   const templates = Object.fromEntries(TRACKS.map(t => [t, jamTemplatePage(w.templates[t], effectivePage)]));
   const instrumentTimbre = t => jamInstrumentTimbre(w, t);
+  const drumTimbre = instrumentTimbre('drums');
+  const hasSoundFontDrums = getTimbre(drumTimbre)?.backend === 'sf2';
+  const gsDrumRows = hasSoundFontDrums ? drumKeysForTimbre(drumTimbre).map(midiKey => ({
+    id: drumInstrumentFromKey(midiKey), midiKey, label: `鼓键 ${midiKey}`,
+  })) : undefined;
   function sourceDraft(t, sourceId, timbreId) {
     const timbre = timbreId ?? instrumentTimbre(t);
     if (t === 'drums') {
@@ -375,9 +380,33 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
     if (running) { audition.stop(); effects.reset(); }
     else if (TRACKS.some(t => w.selection[t])) launch('step',null,false);
   }
-  function changeInstrumentTimbre(t, timbreId) {
+  const timbreRequest = useRef(null);
+  async function changeInstrumentTimbre(t, timbreId) {
+    const request = {};
+    timbreRequest.current = request;
+    const conflicts = projectStore.timbreConflictKeys?.(t, timbreId) ?? [];
+    if (conflicts.length) {
+      setMessage(`这个音色无法播放 MIDI 键 ${conflicts.join('、')}。请先调整乐句，或在空白项目试用。`);
+      return;
+    }
+    const projectId = project.id;
+    try {
+      if (getTimbre(timbreId)?.backend === 'sf2') {
+        await audio.startAudio();
+        setMessage('正在载入 SoundFont 音色');
+        await audio.prepareSoundFont(timbreId);
+      }
+    } catch (error) {
+      if (timbreRequest.current === request) setMessage(error.message);
+      return;
+    }
+    if (timbreRequest.current !== request || projectStore.current().id !== projectId) return;
     heldEdits.cancel(t);
-    if (!projectStore.setTimbre(t, timbreId)) return;
+    if (!projectStore.setTimbre(t, timbreId)) {
+      setMessage(projectStore.getSnapshot().error ?? '无法更换音色。');
+      return;
+    }
+    setMessage('');
     if (humControl && t === 'melody' && playback.isActive()) {
       const w = projectStore.current().workspace;
       const ids = new Set([playback.getDesiredPhraseIds().melody, playback.getQueuedPhraseIds()?.melody,
@@ -528,20 +557,27 @@ export default function PerformanceMode({ active, genreId, profileId = null, ini
         </div>
       </div>
       <div className="studio-grid-toolbar"><span>{editingTrack === 'drums' ? '鼓点音序器' : `${LABELS[editingTrack]}音序器`}<small className="studio-editor-position" aria-label="编辑播放位置">{editorPlaying && editorPosition ? ` · 播放 ${editorPosition.bar+1}/${draft.bars.length}` : editorPlaying || editorQueued ? ' · 准备播放' : hasJamNotes(draft) ? ' · 已暂停' : ' · 空白'}</small></span><div className="studio-bar-pager"><button type="button" aria-label="上一小节" disabled={previewBar === 0} onClick={() => setEditBar(previewBar-1)}><ChevronLeft size={13}/></button><span>{previewBar+1} / {draft.bars.length} 小节</span><button type="button" aria-label="下一小节" disabled={previewBar+1 === draft.bars.length} onClick={() => setEditBar(previewBar+1)}><ChevronRight size={13}/></button></div><div className="studio-undo"><button type="button" aria-label="撤销模板修改" disabled={!history.undo.length} onClick={() => undo()}><Undo2 size={14}/></button><button type="button" aria-label="重做模板修改" disabled={!history.redo.length} onClick={() => undo(true)}><Redo2 size={14}/></button></div></div>
-      {editingTrack === 'drums' ? <div className="studio-drum-grid"><DrumStepGrid renderStep={(row,stepNumber) => {
-        const step=stepNumber-1,cell=editorBars[previewBar][step],hits=cell?.drumHits?.filter(h => h.instrument === row.id) ?? [];
-        const on=getDrumsCellInstruments(cell).includes(row.id);
-        const label={kick:'底鼓',snare:'军鼓',hihat:'踩镲'}[row.id];
+      {editingTrack === 'drums' ? <div className="studio-drum-grid" data-soundfont={hasSoundFontDrums || undefined}><DrumStepGrid rows={gsDrumRows}
+        pads={gsDrumRows?.map(row => ({ instrument: row.id, label: row.label }))}
+        onPadInput={gsDrumRows ? instrument => void audio.auditionSoundFont(drumTimbre, 'drums', { midiKey: drumKeyFromInstrument(instrument) })
+          .catch(error => setMessage(error.message)) : undefined}
+        renderStep={(row,stepNumber) => {
+        const step = stepNumber - 1, cell = editorBars[previewBar][step];
+        const matching = instrument => row.midiKey === undefined ? instrument === row.id : drumKeyFromInstrument(instrument) === row.midiKey;
+        const hits = cell?.drumHits?.filter(hit => matching(hit.instrument)) ?? [];
+        const existing = getDrumsCellInstruments(cell).find(matching);
+        const on = Boolean(existing);
+        const label = row.label ?? { kick: '底鼓', snare: '军鼓', hihat: '踩镲' }[row.id];
         return <button type="button" key={`${row.id}:${step}`} className={`drum-step ${on ? 'active' : ''} ${stepNumber%4 === 0 ? 'beat-end' : ''}`}
           data-instrument={row.id} data-step={step} data-playing={editorPlaying && editorPosition?.bar === previewBar && editorPosition?.step === step} aria-label={`${label}第${step+1}格`} aria-pressed={on}
           onClick={() => replaceDraft(editJamSequencerStep(draft, previewBar, step, bar => {
             const next = [...bar];
-            next[step] = toggleDrumsCellInstrument(bar[step], row.id);
+            next[step] = toggleDrumsCellInstrument(bar[step], existing ?? row.id);
             return next;
           }))}>
           {hits.length > 1 && <span className="studio-hit-count" aria-label={`${hits.length}次击打`}>{hits.length}</span>}
         </button>;
-      }}/></div> : <JamChordEditor key={draft.editingTemplateId ?? draft.targetSlot ?? 'draft'} draft={draft} editorBars={editorBars} readOnly={isJamMelodyVariation(draft)} bar={previewBar} step={editorPlaying && editorPosition?.bar === previewBar ? editorPosition?.step : null} onChange={replaceDraft}/>}
+      }}/></div> : <JamChordEditor key={draft.editingTemplateId ?? draft.targetSlot ?? 'draft'} draft={draft} editorBars={editorBars} timbreId={instrumentTimbre(editingTrack)} readOnly={isJamMelodyVariation(draft)} bar={previewBar} step={editorPlaying && editorPosition?.bar === previewBar ? editorPosition?.step : null} onChange={replaceDraft}/>}
     </section>}
   </>;
   return <section className="performance-mode jam-workspace template-jam jam-studio" hidden={!active} aria-label="Jam 演奏" data-editing={Boolean(draft)} data-hum-preview={humControl ? true : undefined}>

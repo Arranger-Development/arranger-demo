@@ -241,7 +241,8 @@ test('Drums editor exposes the dedicated write workflow and keeps no-clip record
   assert.match(drumSource, /等待首次击打创建 Clip/);
   const gridSource = await readFile(new URL('../src/app/components/DrumStepGrid.jsx', import.meta.url), 'utf8');
   assert.match(drumSource, /createElement\(DrumStepGrid/);
-  assert.match(gridSource, /DRUM_INPUT_CELLS\.map/);
+  assert.match(gridSource, /pads = DRUM_INPUT_CELLS/);
+  assert.match(gridSource, /pads\.map/);
   assert.match(gridSource, /onPointerDown=\{\(event\) => \{/);
   assert.match(gridSource, /onPadInput\?\.\(pad\.instrument, event\.timeStamp\)/);
   assert.match(gridSource, /if \(event\.detail === 0\)/);

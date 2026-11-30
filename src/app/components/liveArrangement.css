@@ -1,0 +1,14 @@
+.live-arrangement .entry-content { max-width: 54rem; }
+.live-arrangement-form, .live-candidate { display: grid; gap: 1rem; max-width: 42rem; }
+.live-arrangement-form label { display: grid; gap: .5rem; }
+.live-arrangement-form input:not([type="file"]) { max-width: 24rem; }
+.live-arrangement-form .entry-text-input { min-height: 9rem; }
+.live-arrangement-image { max-height: 12rem; max-width: 100%; object-fit: contain; }
+.live-candidate-options { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+.live-candidate-options [aria-pressed="true"], .live-arrangement .entry-mode-tab[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.live-candidate dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 1rem; }
+.live-candidate dt { font-weight: bold; }
+.live-candidate dd { margin: .25rem 0 0; }

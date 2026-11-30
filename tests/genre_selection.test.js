@@ -96,30 +96,16 @@ test('genre options replace Jazz with the enabled AI multimodal entry', async ()
   assert.equal(GENRE_OPTIONS.every((genre) => !('subtitle' in genre)), true);
 });
 
-test('root owns the genre upload analysis results and arranger views', async () => {
+test('root keeps direct workspaces and uses the selected arrangement to create a new Jam', async () => {
   const mainSource = await readFile(new URL('../src/main.jsx', import.meta.url), 'utf8');
   const rootSource = await readFile(new URL('../src/app/Root.jsx', import.meta.url), 'utf8');
-
   assert.match(mainSource, /import Root from '\.\/app\/Root\.jsx';/);
   assert.match(mainSource, /createElement\(Root\)/);
-  assert.match(rootSource, /const ROOT_VIEWS = Object\.freeze/);
-  assert.match(rootSource, /useState\(ROOT_VIEWS\.GENRE\)/);
   assert.match(rootSource, /createElement\(EntryHome/);
   assert.match(rootSource, /createElement\(MultimodalFlowScreen/);
-  assert.match(rootSource, /const \[genreId, setGenreId\] = useState\(CURRENT_GENRE_ID\)/);
-  assert.match(rootSource, /ARRANGER_GENRE_IDS\.includes\(genreId\)/);
-  assert.match(rootSource, /setGenreId\(genreId\)/);
-  assert.match(rootSource, /setGenreId\(MULTIMODAL_DRUM_TEMPLATE_GENRE_ID\)/);
-  assert.match(rootSource, /createElement\(App, \{[\s\S]*genreId,[\s\S]*performanceProfileId,[\s\S]*\}\)/);
-  assert.match(rootSource, /genreId === MULTIMODAL_GENRE_ID/);
-  assert.match(rootSource, /setView\(ROOT_VIEWS\.UPLOAD\)/);
-  assert.match(rootSource, /setTimeout\(\(\) => setAnalysisStageIndex\(1\), 900\)/);
-  assert.match(rootSource, /setTimeout\(\(\) => setView\(ROOT_VIEWS\.RESULTS\), 2700\)/);
-  assert.match(rootSource, /timers\.forEach\(\(timer\) => window\.clearTimeout\(timer\)\)/);
-  assert.match(rootSource, /URL\.createObjectURL\(file\)/);
-  assert.match(rootSource, /URL\.revokeObjectURL\(previewUrl\)/);
-  assert.match(rootSource, /createWorkspaceEntryState\(useMusicStore.getInitialState\(\), \{[\s\S]*destination, recommendation: \{ bpm, selections \}/);
-  assert.doesNotMatch(rootSource, /localStorage|sessionStorage/);
+  assert.match(rootSource, /store\.createFromArrangement\(candidate\.sessionPack/);
+  assert.match(rootSource, /arrangementProjectStore: projectStore/);
+  assert.doesNotMatch(rootSource, /setTimeout|\.patch\(\{ bpm/);
 });
 
 test('genre selection screen enters enabled cards and routes AI through its upload gem', async () => {

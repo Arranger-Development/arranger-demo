@@ -1,3 +1,8 @@
+import { CATALOG_VERSION, drumKeyFromInstrument, getTimbre, isTimbreCompatible, midiKeyFromNote, permitsDrumKey, permitsPitchedKey } from '../../shared/arrangement/catalog.js';
+import { getDrumsCellInstruments } from '../domain/drumsCells.js';
+import { jamPitchedNotes } from './jamNoteEditing.js';
+import { workspaceFromSessionPack } from './arrangementSession.js';
+import { recordArrangementEvent } from './arrangementApi.js';
 import { PERFORMANCE_TRACKS as TRACKS } from './performanceModel.js';
 import { createJamProjects } from './jamProjects.js';
 import { snapshotSection, TIMBRE_OPTIONS } from './performanceSession.js';
@@ -14,6 +19,25 @@ import { canFollowJamMelody, HUM_SOURCE, humPlaybackBars, isJamArrangementMelody
 const copy = value => structuredClone(value);
 const uid = () => globalThis.crypto.randomUUID();
 const byTrack = make => Object.fromEntries(TRACKS.map(t => [t, make(t)]));
+const validTimbre = (role, id) => isTimbreCompatible(role, id) || TIMBRE_OPTIONS[role]?.includes(id);
+const drumNotesIn = phrases => [...new Set(phrases.filter(Boolean).flatMap(phrase => phrase.bars.flatMap(bar =>
+  bar.flatMap(cell => getDrumsCellInstruments(cell)))))];
+export function incompatibleJamDrumKeys(phrases, nextTimbre) {
+  return drumNotesIn(phrases).filter(instrument => {
+    if (getTimbre(nextTimbre)?.backend === 'sf2') return !permitsDrumKey(nextTimbre, drumKeyFromInstrument(instrument));
+    return instrument.startsWith('midi:') && ![36, 38, 42].includes(drumKeyFromInstrument(instrument));
+  }).map(drumKeyFromInstrument);
+}
+function jamTimbreConflictKeys(workspace, role, timbreId) {
+  if (!TRACKS.includes(role)) return [];
+  const phrases = [...workspace.templates[role], workspace.draftsByTrack?.[role],
+    workspace.draft?.trackId === role && workspace.draft].filter(Boolean);
+  if (role === 'drums') return incompatibleJamDrumKeys(phrases, timbreId);
+  if (getTimbre(timbreId)?.backend !== 'sf2') return [];
+  const keys = phrases.flatMap(phrase => phrase.bars.flatMap(bar => bar.flatMap((cell, step) =>
+    jamPitchedNotes(cell, step, role).map(({ note }) => midiKeyFromNote(note)))));
+  return [...new Set(keys.filter(key => key !== null && !permitsPitchedKey(timbreId, key)))];
+}
 export const defaultJamTimbres = () => ({ drums: DEEP_AUTUMN_DRUMS, chord: DEEP_AUTUMN_CHORD,
   bass: DEEP_AUTUMN_BASS, melody: DEEP_AUTUMN_MELODY });
 export function jamInstrumentTimbre(w, track) {
@@ -149,7 +173,7 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
           p.workspace.templates[t] = normalizeJamSlots(p.workspace.templates[t]);
         }
         p.workspace = { ...workspace(bpm), ...p.workspace, slotLayoutVersion: p.workspace.slotLayoutVersion ?? 0, bpm: normalizeBpm(p.workspace.bpm) };
-        p.workspace.timbres = byTrack(t => TIMBRE_OPTIONS[t].includes(p.workspace.timbres?.[t]) ? p.workspace.timbres[t] : null);
+        p.workspace.timbres = byTrack(t => validTimbre(t, p.workspace.timbres?.[t]) ? p.workspace.timbres[t] : null);
         p.workspace.draftsByTrack ??= {};
         if (TRACKS.includes(p.workspace.draft?.trackId) && !p.workspace.draftsByTrack[p.workspace.draft.trackId]) {
           p.workspace.draftsByTrack = { ...p.workspace.draftsByTrack, [p.workspace.draft.trackId]: p.workspace.draft };
@@ -239,7 +263,16 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
       if (projectId!==undefined && projectId!==p.id) return null;
       const next=phraseEdit(p.workspace,draft,{create,slotIndex});
       if (!next) return null;
-      commit({...state,projects:state.projects.map(item=>item.id===p.id?{...p,workspace:next.workspace}:item)});
+      const edited = Boolean(p.arrangementSource && !p.arrangementSource.edited
+        && JSON.stringify(next.before?.bars ?? null) !== JSON.stringify(next.phrase.bars)
+        && (next.before || hasJamPhraseNotes(next.phrase)));
+      const saved = commit({...state,projects:state.projects.map(item=>item.id===p.id?{
+        ...p, workspace:next.workspace, ...(edited ? { arrangementSource: { ...p.arrangementSource, edited: true } } : {}),
+      }:item)});
+      if (saved && edited) {
+        const { jobId, candidateId } = p.arrangementSource;
+        if (jobId) void recordArrangementEvent('first_edit', { jobId, candidateId, trackId: next.phrase.trackId });
+      }
       return next.phrase;
     },
     insertHumPhrases(phrases, { projectId, melodyId, emptyMelodyId, bpm, fillEmpty = false, refreshHarmony = false, followMelody = false } = {}) {
@@ -323,9 +356,20 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
       return commit({ ...state, projects: state.projects.map(item => item.id === p.id
         ? { ...item, workspace: { ...w, draftsByTrack, draft: w.draft?.trackId === t ? null : w.draft } } : item) }, false);
     },
+    timbreConflictKeys(t, timbreId) { return jamTimbreConflictKeys(current().workspace, t, timbreId); },
     setTimbre(t, timbreId) {
-      if (!TIMBRE_OPTIONS[t]?.includes(timbreId)) return false;
-      return patch({timbres:{...current().workspace.timbres,[t]:timbreId}});
+      const w = current().workspace;
+      if (!validTimbre(t, timbreId) || jamTimbreConflictKeys(w, t, timbreId).length) return false;
+      const normalize = phrase => t !== 'drums' || !phrase || getTimbre(timbreId)?.backend === 'sf2' ? phrase
+        : { ...phrase, bars: phrase.bars.map(bar => bar.map(useLegacyDrumNames)) };
+      return patch({ timbres: { ...w.timbres, [t]: timbreId },
+        ...(getTimbre(timbreId)?.backend === 'sf2' ? { catalogVersion: CATALOG_VERSION } : {}),
+        ...(t === 'drums' ? {
+          templates: { ...w.templates, drums: w.templates.drums.map(normalize) },
+          draftsByTrack: w.draftsByTrack.drums ? { ...w.draftsByTrack, drums: normalize(w.draftsByTrack.drums) } : w.draftsByTrack,
+          draft: w.draft?.trackId === 'drums' ? normalize(w.draft) : w.draft,
+        } : {}),
+      });
     },
     saveTemplate(draft, name, id = null, { slotIndex } = {}) {
       const t = draft.trackId;
@@ -376,6 +420,16 @@ export function createJamTemplateProjects(storage, genre, profile, bpm = 100) {
         draft:rename(w.draft), draftsByTrack:{...w.draftsByTrack,[t]:rename(w.draftsByTrack?.[t])} });
     },
     switchTo(id) { return state.projects.some(p => p.id === id) && commit({ ...state, activeId: id }, false); },
+    createFromArrangement(pack, { name, jobId } = {}) {
+      const w = workspaceFromSessionPack(pack);
+      const existing = state.projects.find(project => project.arrangementSource?.candidateId === pack.candidateId
+        && project.arrangementSource.version === pack.version);
+      if (existing) return existing.id === state.activeId || commit({ ...state, activeId: existing.id }, false);
+      const project = makeProject(typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : 'AI 编曲', pack.bpm);
+      project.workspace = w;
+      project.arrangementSource = { candidateId: pack.candidateId, version: pack.version, catalogVersion: pack.catalogVersion, jobId };
+      return commit({ ...state, activeId: project.id, projects: [...state.projects, project] }, false);
+    },
     create() {
       const p = makeProject(`项目 ${state.projects.length + 1}`, current().workspace.bpm);
       return commit({ ...state, activeId: p.id, projects: [...state.projects, p] }, false);
@@ -409,11 +463,30 @@ export function selectedJamTemplates(w, override = null) {
 }
 function setTemplateTimbre(cell, track, id, gated = false) {
   cell.requestedTimbreId = id;
+  if (getTimbre(id)?.backend === 'sf2') {
+    cell.timbreId = id;
+    return;
+  }
   const resolved = withPerformanceTimbre({ type: track, ...(gated ? { playbackMode: 'gated' } : {}) }, id);
   if (resolved.timbreId) cell.timbreId = resolved.timbreId;
   else if (track === 'drums' || track === 'bass') delete cell.timbreId;
   else { cell.timbreId = 'piano'; cell.playbackMode = gated ? 'gated' : 'natural'; }
   if (resolved.playbackMode) cell.playbackMode = resolved.playbackMode;
+}
+function useLegacyDrumNames(cell) {
+  if (!cell) return null;
+  const names = { 36: 'kick', 38: 'snare', 42: 'hihat' };
+  const name = instrument => names[drumKeyFromInstrument(instrument)] ?? instrument;
+  const { instrument, instruments, drumHits, velocities, timingOffsets, ...rest } = cell;
+  const renameKeys = value => Object.fromEntries(Object.entries(value).map(([key, item]) => [name(key), item]));
+  return {
+    ...rest,
+    ...(instrument ? { instrument: name(instrument) } : {}),
+    ...(instruments ? { instruments: [...new Set(instruments.map(name))] } : {}),
+    ...(drumHits ? { drumHits: drumHits.map(({ midiKey, ...hit }) => { void midiKey; return { ...hit, instrument: name(hit.instrument) }; }) } : {}),
+    ...(velocities ? { velocities: renameKeys(velocities) } : {}),
+    ...(timingOffsets ? { timingOffsets: renameKeys(timingOffsets) } : {}),
+  };
 }
 export function jamPhrasePlaybackBars(workspace, phrase) {
   if (!isJamMelodyVariation(phrase)) return humPlaybackBars(phrase);

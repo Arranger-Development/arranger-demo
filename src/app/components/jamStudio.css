@@ -247,3 +247,19 @@
   .jam-studio[data-editing=true] .studio-instrument-top { height:44px; }
   .jam-studio .studio-editor { gap:6px; }
 }
+
+.studio-instrument-timbre > button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font: inherit;
+}
+.jam-timbre-dialog { width: min(34rem, calc(100vw - 2rem)); }
+.jam-timbre-library { display: grid; gap: .375rem; max-height: 50vh; overflow: auto; }
+.jam-timbre-library section { display: grid; gap: .375rem; }
+.jam-timbre-library h3 { margin: .5rem 0 .25rem; font-size: .875rem; }
+.jam-timbre-library button { text-align: start; }
+.jam-timbre-library button[aria-pressed="true"] { font-weight: bold; }
+.studio-drum-grid[data-soundfont] { max-height: 22rem; overflow: auto; }

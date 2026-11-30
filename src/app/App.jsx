@@ -221,6 +221,7 @@ export default function App({
   performanceProfileId = null,
   initialView = 'creation',
   recommendation = null,
+  arrangementProjectStore = null,
   onHome,
 }) {
   const totalBars = useMusicStore((state) => getTotalBars(state));
@@ -232,7 +233,7 @@ export default function App({
   const performanceControlsRef = useRef(null);
   const [performanceVisited, setPerformanceVisited] = useState(initialView !== 'creation');
   const bpm = useMusicStore((state) => state.bpm);
-  const [jamTemplateStore] = useState(() => getJamTemplateProjects(genreId, performanceProfileId, bpm));
+  const [jamTemplateStore] = useState(() => arrangementProjectStore ?? getJamTemplateProjects(genreId, performanceProfileId, bpm));
   useEffect(() => { jamTemplateStore.initialize(); }, [jamTemplateStore]);
   const rootKey = useMusicStore((state) => state.rootKey);
   const scale = useMusicStore((state) => state.scale);

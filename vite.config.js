@@ -32,4 +32,9 @@ function prunePublicSampleBackups() {
 export default defineConfig({
   base: '/arranger-demo/',
   plugins: [react(), prunePublicSampleBackups()],
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: { '/arranger-demo/api': 'http://127.0.0.1:3001' },
+  },
 });

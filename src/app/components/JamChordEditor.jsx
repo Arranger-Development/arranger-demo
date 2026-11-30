@@ -1,11 +1,13 @@
+import { getTimbre, midiKeyFromNote, permitsPitchedKey } from '../../../shared/arrangement/catalog.js';
 import { PianoRoll } from './PianoRoll.jsx';
 import { jamEditorNotes, jamMelodyRenderState, jamPitchedNotes, jamPitchedRenderState, resizeJamPitchedNote, resizeJamPitchedStart, setJamPitchedNote } from '../jamNoteEditing.js';
 import { editJamSequencerStep, HUM_SOURCE, isJamArrangementMelody } from '../jamHumExpression.js';
 
-export default function JamChordEditor({ draft, editorBars = draft.bars, bar, step, onChange, readOnly = false }) {
+export default function JamChordEditor({ draft, editorBars = draft.bars, bar, step, onChange, readOnly = false, timbreId = draft.timbreId }) {
   const track = draft.trackId;
   const label = { chord: '和弦', bass: '贝斯', melody: '旋律' }[track];
-  const notes = jamEditorNotes(track);
+  const soundfont = getTimbre(timbreId)?.backend === 'sf2';
+  const playable = note => !soundfont || permitsPitchedKey(timbreId, midiKeyFromNote(note));
   const sustained = isJamArrangementMelody(draft) || draft.sourcePresetId === HUM_SOURCE && draft.humSoundingRanges;
   const maxLength = (index, step) => (sustained ? (draft.bars.length - index) * 16 : 16) - step;
   const cells = editorBars[bar];
@@ -19,6 +21,7 @@ export default function JamChordEditor({ draft, editorBars = draft.bars, bar, st
   };
   const pitches = new Set(cells.flatMap((cell, index) =>
     jamPitchedNotes(cell, index, track, maxLength(bar, index)).map(hit => hit.note)));
+  const notes = jamEditorNotes(track).filter(({ note }) => playable(note) || pitches.has(note));
   const firstNote = notes.find(({ note }) => pitches.has(note) || (sustained && bar > 0 && renderState(0, note).active))?.note
     ?? (track === 'bass' ? 'B1' : 'B4');
   const playingNotes = new Set(step == null ? [] : notes.filter(({ note }) => renderState(step, note).active).map(({ note }) => note));
@@ -29,7 +32,7 @@ export default function JamChordEditor({ draft, editorBars = draft.bars, bar, st
       getCellRenderState={renderState} isCellActive={() => false} disabled={readOnly}
       onCellToggle={(step, note, event) => {
         const state = renderState(step, note);
-        if (state.active && (!state.start || event.shiftKey)) return;
+        if (state.active ? !state.start || event.shiftKey : !playable(note)) return;
         onChange(editJamSequencerStep(draft, bar, step, cells =>
           setJamPitchedNote(cells, step, note, 1, state.start, track, maxLength(bar, step))));
       }}

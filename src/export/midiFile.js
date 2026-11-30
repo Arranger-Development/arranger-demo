@@ -3,14 +3,11 @@ import { getTrackOutputVolume } from '../domain/trackVolume.js';
 import { createMatrixPlaybackAdapter } from '../audio/matrixPlaybackAdapter.js';
 import { STEPS_PER_BAR } from '../domain/musicConstants.js';
 import { getTrackType } from '../domain/trackInstances.js';
+import { getSoundFontTimbre, midiKeyForDrum } from '../audio/soundfont/events.js';
+import { LEGACY_DRUM_KEYS as DRUM_MIDI_NOTES } from '../../shared/arrangement/catalog.js';
 
 const MIDI_TICKS_PER_BEAT = 480;
 const MIDI_TICKS_PER_STEP = MIDI_TICKS_PER_BEAT / 4;
-const DRUM_MIDI_NOTES = Object.freeze({
-  hihat: 42,
-  kick: 36,
-  snare: 38,
-});
 const MELODIC_CHANNELS = Object.freeze([
   0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15,
 ]);
@@ -110,7 +107,7 @@ function createNoteEvents({ channel, event, velocity = 100 }) {
     ? event.velocity * 127
     : velocity;
   const notes = event.type === 'drums'
-    ? [DRUM_MIDI_NOTES[event.instrument]].filter(Number.isInteger)
+    ? [midiKeyForDrum(event.instrument, event.midiKey)].filter(Number.isInteger)
     : (event.type === 'chord' ? event.notes : [event.note])
       .map(noteNameToMidi)
       .filter(Number.isInteger);
@@ -148,6 +145,49 @@ function getExportTrackIds(state) {
     .filter((trackId) => Boolean(getTrackType(state, trackId)));
 }
 
+function createPatchEvents(channel, timbre, tick) {
+  if (timbre?.bank === 128 || channel === 9) {
+    return [{ bytes: [0xc0 | channel, timbre?.program ?? 0], tick, priority: -2 }];
+  }
+  return [
+    { bytes: [0xb0 | channel, 0, timbre?.bank ?? 0], tick, priority: -4 },
+    { bytes: [0xb0 | channel, 32, 0], tick, priority: -3 },
+    { bytes: [0xc0 | channel, timbre?.program ?? 0], tick, priority: -2 },
+  ];
+}
+
+function createSoundFontTrackEvents(trackIds, eventsByTrack, state) {
+  const channels = new Map();
+  const currentDrumPatch = { id: null };
+  const results = Object.fromEntries(trackIds.map(trackId => [trackId, []]));
+  const timeline = trackIds.flatMap(trackId => eventsByTrack[trackId].map(event => ({
+    event, trackId, tick: event.bar * STEPS_PER_BAR + event.step + (event.timingOffset ?? 0),
+  }))).sort((left, right) => left.tick - right.tick);
+
+  for (const { event, trackId } of timeline) {
+    const timbre = getSoundFontTimbre(event.timbreId);
+    const drum = getTrackType(state, trackId) === 'drums' && timbre?.bank !== 120;
+    const channelKey = JSON.stringify([trackId, timbre?.id ?? null]);
+    let channel = drum ? 9 : channels.get(channelKey);
+    if (channel == null) {
+      channel = MELODIC_CHANNELS[channels.size];
+      if (!Number.isInteger(channel)) throw new Error('MIDI 导出最多支持 15 个同时可寻址的旋律音色。');
+    }
+    const notes = createNoteEvents({ channel, event });
+    if (!notes.length) continue;
+    const tick = notes[0].tick;
+    if (drum && currentDrumPatch.id !== (timbre?.id ?? null)) {
+      currentDrumPatch.id = timbre?.id ?? null;
+      results[trackId].push(...createPatchEvents(channel, timbre, tick));
+    } else if (!drum && !channels.has(channelKey)) {
+      channels.set(channelKey, channel);
+      if (timbre) results[trackId].push(...createPatchEvents(channel, timbre, tick));
+    }
+    results[trackId].push(...notes);
+  }
+  return results;
+}
+
 function createMidiFile(state) {
   if (!state?.matrix) throw new TypeError('A project matrix is required to export MIDI.');
 
@@ -170,10 +210,12 @@ function createMidiFile(state) {
 
   const endTick = getTotalBars(state) * STEPS_PER_BAR * MIDI_TICKS_PER_STEP;
   const tracks = [createTempoTrack(state.bpm, endTick)];
+  const hasSoundFont = trackIds.some(trackId => eventsByTrack[trackId].some(event => getSoundFontTimbre(event.timbreId)));
+  const soundFontTracks = hasSoundFont ? createSoundFontTrackEvents(trackIds, eventsByTrack, state) : null;
   trackIds.forEach((trackId, index) => {
     const trackType = getTrackType(state, trackId);
     const channel = trackType === 'drums' ? 9 : MELODIC_CHANNELS[index % MELODIC_CHANNELS.length];
-    const noteEvents = eventsByTrack[trackId].flatMap((event) => createNoteEvents({
+    const noteEvents = soundFontTracks?.[trackId] ?? eventsByTrack[trackId].flatMap((event) => createNoteEvents({
       channel,
       event,
     }));

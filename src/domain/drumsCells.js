@@ -1,6 +1,8 @@
 import { DRUMS_INSTRUMENT_IDS } from './musicConstants.js';
 
 const DRUMS_INSTRUMENT_SET = new Set(DRUMS_INSTRUMENT_IDS);
+const isMidiDrum = instrument => typeof instrument === 'string' && /^midi:(0|[1-9]\d{0,2})$/.test(instrument) && Number(instrument.slice(5)) <= 127;
+const isSupportedDrum = instrument => DRUMS_INSTRUMENT_SET.has(instrument) || isMidiDrum(instrument);
 const DEFAULT_DRUM_HIT_VELOCITY = 1;
 const DEFAULT_DRUM_TIMING_OFFSET = 0;
 const MIN_DRUM_HIT_VELOCITY = 0.2;
@@ -15,7 +17,7 @@ function getDrumsCellInstruments(cell) {
     ? cell.instruments
     : [cell.instrument].filter(Boolean);
 
-  return instruments.filter((instrument) => DRUMS_INSTRUMENT_SET.has(instrument));
+  return instruments.filter((instrument) => isSupportedDrum(instrument));
 }
 
 function normalizeDrumHitVelocity(value) {
@@ -31,18 +33,19 @@ function normalizeDrumTimingOffset(value) {
 }
 
 function getDrumsCellVelocity(cell, instrument) {
-  if (!DRUMS_INSTRUMENT_SET.has(instrument)) return DEFAULT_DRUM_HIT_VELOCITY;
+  if (!isSupportedDrum(instrument)) return DEFAULT_DRUM_HIT_VELOCITY;
   return normalizeDrumHitVelocity(cell?.velocities?.[instrument]);
 }
 
 function getDrumsCellTimingOffset(cell, instrument) {
-  if (!DRUMS_INSTRUMENT_SET.has(instrument)) return DEFAULT_DRUM_TIMING_OFFSET;
+  if (!isSupportedDrum(instrument)) return DEFAULT_DRUM_TIMING_OFFSET;
   return normalizeDrumTimingOffset(cell?.timingOffsets?.[instrument]);
 }
 
 function createDrumsCell(instruments, options = {}) {
-  const selected = new Set(instruments.filter((instrument) => DRUMS_INSTRUMENT_SET.has(instrument)));
+  const selected = new Set(instruments.filter((instrument) => isSupportedDrum(instrument)));
   const ordered = DRUMS_INSTRUMENT_IDS.filter((instrument) => selected.has(instrument));
+  ordered.push(...[...selected].filter(isMidiDrum).sort((a, b) => Number(a.slice(5)) - Number(b.slice(5))));
   if (!ordered.length) return null;
 
   const velocities = Object.fromEntries(ordered.flatMap((instrument) => (
@@ -84,7 +87,7 @@ function mergeDrumsCellInstrument(cell, instrument) {
 }
 
 function toggleDrumsCellInstrument(cell, instrument) {
-  if (!DRUMS_INSTRUMENT_SET.has(instrument)) {
+  if (!isSupportedDrum(instrument)) {
     return createDrumsCell(getDrumsCellInstruments(cell), getDrumsCellFeelOptions(cell));
   }
 
